@@ -61,6 +61,9 @@ const DRESS1_SKIRT = {
 //                  so the arms are held still while it is worn.
 //    suit: true    its pictures cover the whole legs (a bodysuit with shoes): the pet's
 //                  bare legs are hidden under it instead of poking out beside it.
+//    whole: true   the whole picture is carried by the body over the chest, in one
+//                  piece, and bounces with it (a bra: its cups and straps are never
+//                  cut off with an arm or the head).
 //  Optional extra pictures per garment: <name>_over.png (over the chest, e.g.
 //  bra straps), <name>_under.png (under it), <name>_arm_L/_arm_R.png (sleeves).
 // ===========================================================
@@ -136,7 +139,8 @@ window.OUTFIT_CONFIG = {
   ],
 
   pet1: {
-    topUnderwear:      ["topunderwear1", "topunderwear2", "topunderwear3", "topunderwear4"],
+    // whole: true keeps a bra in one piece on the body (cups and straps never go off with an arm).
+    topUnderwear:      [{ id: "topunderwear1", whole: true }, { id: "topunderwear2", whole: true }, { id: "topunderwear3", whole: true }, { id: "topunderwear4", whole: true }],
     bottomUnderwear:   [{ id: "bottomunderwear1", hangs: true }, "bottomunderwear2", "bottomunderwear3", "bottomunderwear4"],
     onepieceUnderwear: ["onepieceunderwear1"],
     top:               [{ id: "top1", stiff: true }],
