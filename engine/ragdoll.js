@@ -1084,20 +1084,112 @@
         const topAt = out.findIndex(o => o.id === 'body_over');
         if (topAt >= 0) out.splice(topAt, 0, sleeve); else out.push(sleeve);
       }
-      // One continuous upper garment, drawn above the body/chest and under
-      // the head. Its own mesh, not the global sleeve-sidecar switch, moves it.
+      // A single source PNG can be sliced into rounded sleeves at runtime.
+      // The circular cap is concentric with the real shoulder pivot, so it
+      // does not sweep a square edge across the bodice when an arm turns.
+      // Flood-fill only opaque pixels reachable from the outer sleeve: a
+      // detached sleeve must not cut a phantom circle out of the bodice.
+      const roundSleeves = source => {
+        const base = mkRead(CW, CH);
+        base.x.drawImage(source, 0, 0);
+        const original = base.x.getImageData(0, 0, CW, CH);
+        const torso = base.x.getImageData(0, 0, CW, CH);
+        const pixels = original.data, count = CW * CH, sleeves = [];
+        const options = CFG.sleeveJoint || {};
+        const radius = Math.max(12, Math.min(48, Number(options.radius) || 32));
+        const overlap = Math.max(0, Math.min(radius / 3, Number(options.overlap ?? 4) || 0));
+        const queue = new Int32Array(count);
+        for (const [id, sign] of [['arm_L', -1], ['arm_R', 1]]) {
+          const def = CFG.parts.find(p => p.id === id);
+          if (!def || !imgs[def.file]) continue;
+          const joint = CFG.particles[def.pivot];
+          const mask = new Uint8Array(count);
+          const x0 = sign < 0 ? 0 : Math.max(0, Math.floor((joint.x - radius) * cs));
+          const x1 = sign < 0 ? Math.min(CW, Math.ceil((joint.x + radius) * cs)) : CW;
+          const y0 = Math.max(0, Math.floor(Math.min(575, joint.y - radius) * cs));
+          const y1 = Math.min(CH, Math.ceil(Math.max(def.region.y1, joint.y + radius) * cs));
+          let tail = 0;
+          // The sleeve extends outwards from the joint. A small diagonal
+          // taper below the shoulder keeps wide bodice edges on the torso.
+          const edge = dy => radius * 0.75 + Math.max(0, dy) * 0.16;
+          const candidate = (dx, dy, inset) => {
+            const rr = radius - inset;
+            return dx * dx + dy * dy <= rr * rr ||
+              sign * dx >= edge(dy) + inset;
+          };
+          for (let y = y0; y < y1; y++) {
+            const dy = (y + 0.5) / cs - joint.y;
+            for (let x = x0; x < x1; x++) {
+              const i = y * CW + x;
+              if (!pixels[i * 4 + 3]) continue;
+              const dx = (x + 0.5) / cs - joint.x;
+              if (!candidate(dx, dy, 0)) continue;
+              mask[i] = 1;
+              // A chest edge alone is not a sleeve. Start on the outer
+              // arm, then grow inward through the rounded shoulder cap.
+              if (sign * dx >= radius + 5 && sign * dx >= edge(dy)) {
+                mask[i] = 2;
+                queue[tail++] = i;
+              }
+            }
+          }
+          if (!tail) continue;
+          for (let q = 0; q < tail; q++) {
+            const i = queue[q], x = i % CW, y = Math.floor(i / CW);
+            for (let oy = -1; oy <= 1; oy++) for (let ox = -1; ox <= 1; ox++) {
+              const nx = x + ox, ny = y + oy;
+              if ((!ox && !oy) || nx < x0 || nx >= x1 || ny < y0 || ny >= y1) continue;
+              const j = ny * CW + nx;
+              if (mask[j] !== 1) continue;
+              mask[j] = 2;
+              queue[tail++] = j;
+            }
+          }
+          const sleeve = mkRead(CW, CH), data = sleeve.x.createImageData(CW, CH);
+          for (let q = 0; q < tail; q++) {
+            const i = queue[q], j = i * 4, x = i % CW, y = Math.floor(i / CW);
+            data.data.set(pixels.subarray(j, j + 4), j);
+            const dx = (x + 0.5) / cs - joint.x, dy = (y + 0.5) / cs - joint.y;
+            // Retain a narrow lip of the same artwork on the torso to
+            // cover antialiasing and small relative shoulder shifts.
+            if (candidate(dx, dy, overlap)) torso.data[j + 3] = 0;
+          }
+          sleeve.x.putImageData(data, 0, 0);
+          const b = bboxOf(sleeve.x);
+          if (!b) continue;
+          const c = mk(b.x1 - b.x0, b.y1 - b.y0);
+          c.getContext('2d').drawImage(sleeve.c, -b.x0, -b.y0);
+          const tip = CFG.particles[def.child];
+          sleeves.push({
+            id: id + '_round_cloth', pivot: def.pivot, child: def.child,
+            canvas: c, lift: def.lift,
+            ox: joint.x * cs - b.x0, oy: joint.y * cs - b.y0,
+            restAngle: Math.atan2(tip.y - joint.y, tip.x - joint.x),
+          });
+        }
+        base.x.putImageData(torso, 0, 0);
+        return { torso: base.c, sleeves };
+      };
+
+      // One upper garment, drawn above the body/chest and under the head.
+      // Use rigid rounded sleeve pieces by default, or the older continuous
+      // mesh when explicitly disabled in ragdoll_config.js.
       if (armCloth && armCloth.meshUpper) {
-        const b = bboxOf(armCloth.meshUpper.getContext('2d', { willReadFrequently: true }));
+        const round = CFG.sleeveJoint !== false;
+        const cut = round ? roundSleeves(armCloth.meshUpper) : { torso: armCloth.meshUpper, sleeves: [] };
+        const at = out.findIndex(o => o.id === 'head');
+        const insertAt = at < 0 ? out.length : at;
+        out.splice(insertAt, 0, ...cut.sleeves);
+        const b = bboxOf(cut.torso.getContext('2d', { willReadFrequently: true }));
         if (b) {
           const c = mk(b.x1 - b.x0, b.y1 - b.y0);
-          c.getContext('2d').drawImage(armCloth.meshUpper, -b.x0, -b.y0);
+          c.getContext('2d').drawImage(cut.torso, -b.x0, -b.y0);
           const pv = CFG.particles.N, ch = CFG.particles.P;
           const ox = pv.x * cs - b.x0, oy = pv.y * cs - b.y0;
-          const at = out.findIndex(o => o.id === 'head');
-          out.splice(at < 0 ? out.length : at, 0, {
+          out.splice(insertAt + cut.sleeves.length, 0, {
             id: 'garment_mesh', pivot: 'N', child: 'P', canvas: c, ox, oy,
             restAngle: Math.atan2(ch.y - pv.y, ch.x - pv.x),
-            mesh: sleeveMesh(c, ox, oy),
+            mesh: round ? (chestParts.length ? chestMesh(c, ox, oy) : null) : sleeveMesh(c, ox, oy),
           });
         }
       }

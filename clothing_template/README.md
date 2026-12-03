@@ -13,9 +13,13 @@
 ## One-piece shirts and dresses (moving sleeves)
 
 Draw the bodice and both sleeves together on the same transparent 851 × 1134 PNG.
-For Top and Dress, the engine automatically bends the shoulder area between the
-torso and each moving arm, instead of cutting a hard seam. No separate sleeve
-files are required. Existing `_arm_L` / `_arm_R` images still work; remove those
+For Top and Dress, the engine automatically cuts rounded sleeve roots around
+the actual shoulder pivots. The sleeve turns with its own arm; a narrow
+overlap at the circular joint helps cover gaps. No separate sleeve files
+are required. The default shoulder radius is 32 source pixels with 4 pixels
+of overlap (tune `sleeveJoint` in `engine/ragdoll_config.js`; set it to
+`false` to restore the earlier continuous shoulder mesh). Detached sleeves
+do not cut the bodice, and sleeveless items keep their original silhouette. Existing `_arm_L` / `_arm_R` images still work; remove those
 only after replacing the main PNG with the complete garment. Keep the shoulder
 connection in the standing pose. The outer sleeve follows its own arm.
 
