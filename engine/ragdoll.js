@@ -1109,13 +1109,18 @@
           const y0 = Math.max(0, Math.floor(Math.min(575, joint.y - radius) * cs));
           const y1 = Math.min(CH, Math.ceil(Math.max(def.region.y1, joint.y + radius) * cs));
           let tail = 0;
-          // Let the sleeve reach the shoulder at the top, then follow the
-          // diagonal armpit seam so the bodice stays on the torso.
-          const edge = dy => radius * 0.35 + Math.max(0, dy) * 0.52;
-          const candidate = (dx, dy, inset) => {
+          // Curve the cut toward the armpit as it moves down the bodice.
+          // Clip the inward side of the round cap along that same seam so
+          // neckline and bodice outlines do not rotate with the sleeve.
+          const edge = dy => {
+            const t = Math.max(0, Math.min(1, (dy + 3) / (2.2 * radius)));
+            return radius * (0.11 + 1.07 * Math.sin(t * Math.PI / 2));
+          };
+          const seam = Array.from({ length: y1 - y0 }, (_, row) => edge((y0 + row + 0.5) / cs - joint.y));
+          const candidate = (outward, dy, cut, inset) => {
             const rr = radius - inset;
-            return dx * dx + dy * dy <= rr * rr ||
-              sign * dx >= edge(dy) + inset;
+            return outward >= cut + inset ||
+              (outward >= cut - 2 + inset && outward * outward + dy * dy <= rr * rr);
           };
           for (let y = y0; y < y1; y++) {
             const dy = (y + 0.5) / cs - joint.y;
@@ -1123,11 +1128,12 @@
               const i = y * CW + x;
               if (!pixels[i * 4 + 3]) continue;
               const dx = (x + 0.5) / cs - joint.x;
-              if (!candidate(dx, dy, 0)) continue;
+              const outward = sign * dx, cut = seam[y - y0];
+              if (!candidate(outward, dy, cut, 0)) continue;
               mask[i] = 1;
               // Seed from well inside the sleeve. A wide bodice by
               // itself should never produce a moving shoulder cap.
-              if (sign * dx >= radius + 14 && sign * dx >= edge(dy) + 8) {
+              if (outward >= radius + 14 && outward >= cut + 8) {
                 mask[i] = 2;
                 queue[tail++] = i;
               }
@@ -1150,10 +1156,12 @@
             const i = queue[q], j = i * 4, x = i % CW, y = Math.floor(i / CW);
             data.data.set(pixels.subarray(j, j + 4), j);
             const dx = (x + 0.5) / cs - joint.x, dy = (y + 0.5) / cs - joint.y;
-            // Share a narrow lip at the round joint to cover small shifts.
-            // Outside the joint, only the moving sleeve owns these pixels.
-            const cap = Math.hypot(dx, dy) <= radius;
-            if (candidate(dx, dy, overlap) || !cap) torso.data[j + 3] = 0;
+            // Keep a small overlap along the cut to cover chest movement
+            // and antialiasing. Keep it narrow away from the joint.
+            const cap = dx * dx + dy * dy <= radius * radius;
+            if (candidate(sign * dx, dy, seam[y - y0], cap ? overlap : Math.min(2, overlap))) {
+              torso.data[j + 3] = 0;
+            }
           }
           sleeve.x.putImageData(data, 0, 0);
           const b = bboxOf(sleeve.x);
@@ -1161,7 +1169,7 @@
           const c = mk(b.x1 - b.x0, b.y1 - b.y0);
           c.getContext('2d').drawImage(sleeve.c, -b.x0, -b.y0);
           const tip = CFG.particles[def.child];
-          const jointPixel = Math.floor(joint.y * cs) * CW + Math.floor(joint.x * cs);
+          const jointPixel = Math.floor(joint.y * cs) * CW + Math.floor((joint.x + sign * (edge(0) + 3)) * cs);
           sleeves.push({
             id: id + '_round_cloth', pivot: def.pivot, child: def.child,
             shoulderCovered: mask[jointPixel] === 2 && pixels[jointPixel * 4 + 3] > 127,
