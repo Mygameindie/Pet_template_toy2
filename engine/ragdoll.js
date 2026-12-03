@@ -788,7 +788,18 @@
         }
         return wt;
       };
-      const chestMesh = (c, ox, oy) => meshOf(c, ox, oy, 'N', (ax, ay) => ({ wc: chestWeights(ax, ay) }), FINE_CELLS);
+      const chestMesh = (c, ox, oy, sleeveSeams = []) => meshOf(c, ox, oy, 'N', (ax, ay) => {
+        const wc = chestWeights(ax, ay);
+        for (const { joint, sign, edge } of sleeveSeams) {
+          const dy = ay - joint.y;
+          const inside = edge(dy) - sign * (ax - joint.x);
+          // Anchor the underarm fabric to the sleeve seam. Let the center
+          // of the bodice and the fabric farther down follow the chest.
+          const hold = (1 - smooth((inside - 3) / 18)) * (1 - smooth((dy - 54) / 20));
+          for (const offset in wc) wc[offset] *= 1 - hold;
+        }
+        return { wc };
+      }, FINE_CELLS);
 
       // Skin the continuous garment to both shoulders and the torso. The
       // outer sleeve follows its arm rigidly; a short smooth transition
@@ -1173,6 +1184,7 @@
           sleeves.push({
             id: id + '_round_cloth', pivot: def.pivot, child: def.child,
             shoulderCovered: mask[jointPixel] === 2 && pixels[jointPixel * 4 + 3] > 127,
+            seam: { joint, sign, edge },
             canvas: c, lift: def.lift,
             ox: joint.x * cs - b.x0, oy: joint.y * cs - b.y0,
             restAngle: Math.atan2(tip.y - joint.y, tip.x - joint.x),
@@ -1197,10 +1209,11 @@
           c.getContext('2d').drawImage(cut.torso, -b.x0, -b.y0);
           const pv = CFG.particles.N, ch = CFG.particles.P;
           const ox = pv.x * cs - b.x0, oy = pv.y * cs - b.y0;
+          const seams = cut.sleeves.filter(sleeve => sleeve.shoulderCovered).map(sleeve => sleeve.seam);
           out.splice(insertAt + cut.sleeves.length, 0, {
             id: 'garment_mesh', pivot: 'N', child: 'P', canvas: c, ox, oy,
             restAngle: Math.atan2(ch.y - pv.y, ch.x - pv.x),
-            mesh: round ? (chestParts.length ? chestMesh(c, ox, oy) : null) : sleeveMesh(c, ox, oy),
+            mesh: round ? (chestParts.length ? chestMesh(c, ox, oy, seams) : null) : sleeveMesh(c, ox, oy),
           });
         }
       }
