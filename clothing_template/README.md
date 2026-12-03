@@ -10,6 +10,26 @@
   crop it or resize the canvas.
 - The whole garment goes in **one file**. The app cuts it up along the body parts by itself.
 
+## One-piece shirts and dresses (moving sleeves)
+
+Draw the bodice and both sleeves together on the same transparent 851 × 1134 PNG.
+For Top and Dress, the engine automatically cuts rounded sleeve roots around
+the actual shoulder pivots. The sleeve turns with its own arm; a narrow
+overlap at the circular joint helps cover gaps. No separate sleeve files
+are required. The default shoulder radius is 32 source pixels with 4 pixels
+of overlap (tune `sleeveJoint` in `engine/ragdoll_config.js`; set it to
+`false` to restore the earlier continuous shoulder mesh). Detached sleeves
+do not cut the bodice, and sleeveless items keep their original silhouette. Existing `_arm_L` / `_arm_R` images still work; remove those
+only after replacing the main PNG with the complete garment. Keep the shoulder
+connection in the standing pose. The outer sleeve follows its own arm.
+
+The skirt continues to use its existing physics. For a dress, the mesh ends at
+the numeric `blows` waist (or y = 866); set `sleeveCutY` to change that cut.
+Sleeves extending below this line need separate sleeve art or a custom cut
+that does not overlap the skirt. Use `onePieceSleeves: false` on an item
+to keep the old cutting method; `cuffs: true` still intentionally locks arms.
+No crop or resize is needed.
+
 ## How it gets cut up (`clothing_guide.png`)
 
 Every pixel of a garment moves with the body part under it:

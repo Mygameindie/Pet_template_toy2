@@ -253,3 +253,68 @@ test.describe("two pets", () => {
     expect(problems).toEqual([]);
   });
 });
+
+
+// A single garment PNG is cut at circular shoulder joints. The sleeve cap
+// and the torso overlap slightly; detached sleeves and sleeveless dresses
+// must not lose any bodice pixels.
+test("one-piece garment has independent round shoulder cuts", async ({ page }) => {
+  await openGame(page);
+  const result = await page.evaluate(() => {
+    const cfg = window.RAGDOLL_CONFIG, body = new window.PetRagdoll.Ragdoll();
+    const mk = () => { const c = document.createElement("canvas"); c.width = cfg.SRC_W; c.height = cfg.SRC_H; return c; };
+    const imgs = {};
+    for (const name of ["body", "arm_L", "arm_R", "head"]) {
+      const c = mk(); c.getContext("2d").fillRect(400, 630, 20, 20); imgs[name] = c;
+    }
+    const garment = mk(), x = garment.getContext("2d");
+    const build = () => {
+      body.layout(1);
+      body.buildArt(imgs, null, 1, null, null, null, null, null, null, { meshUpper: garment });
+    };
+    const find = id => body.parts.find(p => p.id === id);
+    const alpha = (part, x, y) => {
+      if (!part) return 0;
+      const p = cfg.particles[part.pivot];
+      const u = Math.round(x - p.x + part.ox), v = Math.round(y - p.y + part.oy);
+      if (u < 0 || v < 0 || u >= part.canvas.width || v >= part.canvas.height) return 0;
+      return part.canvas.getContext("2d").getImageData(u, v, 1, 1).data[3];
+    };
+    x.fillStyle = "#ff0000"; x.fillRect(160, 590, 530, 190);
+    build();
+    const L = find("arm_L_round_cloth"), R = find("arm_R_round_cloth"), T = find("garment_mesh");
+    const SL = cfg.particles.SL, SR = cfg.particles.SR, r = cfg.sleeveJoint.radius;
+    const dx = Math.round(r * .6), dy = Math.round(r * .95);
+    const left = !!L && L.pivot === "SL" && L.child === "HL" && alpha(L, SL.x + dx, SL.y) > 0;
+    const right = !!R && R.pivot === "SR" && R.child === "HR" && alpha(R, SR.x - dx, SR.y) > 0;
+    const round = alpha(L, SL.x + dx, SL.y + dy) === 0 && alpha(R, SR.x - dx, SR.y + dy) === 0;
+    const center = alpha(T, cfg.particles.N.x, SL.y + 55) === 255;
+    const overlap = alpha(L, SL.x + r - 2, SL.y) > 0 && alpha(T, SL.x + r - 2, SL.y) > 0;
+    const render = () => { const ctx = mk().getContext("2d"); body.draw(ctx, 0, 0, 1); return ctx.getImageData(0, 0, cfg.SRC_W, cfg.SRC_H).data; };
+    const rest = render();
+    body.p.HL.y -= 150;
+    const leftPose = render();
+    const leftMoves = rest.some((v, i) => v !== leftPose[i]);
+    body.snapToPose();
+    body.p.HR.y -= 150;
+    const rightPose = render();
+    const rightMoves = rest.some((v, i) => v !== rightPose[i]);
+    body.snapToPose();
+    x.clearRect(0, 0, cfg.SRC_W, cfg.SRC_H);
+    x.fillRect(345, 600, 160, 150);
+    x.fillRect(150, 650, 150, 120);
+    x.fillRect(550, 650, 150, 120);
+    build();
+    const detached = !!find("arm_L_round_cloth") && !!find("arm_R_round_cloth") &&
+      alpha(find("garment_mesh"), SL.x, SL.y) === 255 &&
+      alpha(find("garment_mesh"), SR.x, SR.y) === 255;
+    x.clearRect(0, 0, cfg.SRC_W, cfg.SRC_H);
+    x.fillRect(336, 650, 179, 200);
+    build();
+    const sleeveless = !find("arm_L_round_cloth") && !find("arm_R_round_cloth") &&
+      alpha(find("garment_mesh"), 340, 670) === 255;
+    return { left, right, round, center, overlap, leftMoves, rightMoves, detached, sleeveless };
+  });
+  expect(result).toEqual({ left: true, right: true, round: true, center: true, overlap: true,
+    leftMoves: true, rightMoves: true, detached: true, sleeveless: true });
+});

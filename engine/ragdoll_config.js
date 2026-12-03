@@ -133,7 +133,11 @@
   // so it costs nothing in the physics.
   const shoulderLift = { up: 16, in: 5, from: 10, full: 90 };
 
-  const config = { shoulderLift, SRC_W, SRC_H, SOLE_Y, particles, soft, rigid, limits, shoulderLines, armpitLines, parts };
+  // Circular sleeve roots are cut around the existing shoulder pivots.
+  // Units are source-art pixels (851 x 1134). Set to false to restore the
+  // previous continuous shoulder mesh instead of cutting rounded sleeves.
+  const sleeveJoint = { radius: 32, overlap: 4 };
+  const config = { sleeveJoint, shoulderLift, SRC_W, SRC_H, SOLE_Y, particles, soft, rigid, limits, shoulderLines, armpitLines, parts };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = config;
   root.RAGDOLL_CONFIG = config;
