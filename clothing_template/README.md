@@ -101,6 +101,19 @@ then draws those two on its legs instead of cutting `shoes1.png` at x = 425, so 
 may cross the middle line. Keep `shoes1.png` too (both shoes together): it is the Dress Up
 icon. Same for `socks1_L.png` / `socks1_R.png`, and `_2` boy names (`shoes1_2_L.png`).
 
+**Separate sleeve pictures (optional, and how `top1` is drawn).** Next to `top1.png` save
+`top1_arm_L.png` and `top1_arm_R.png` (same 851 x 1134 canvas, one sleeve each, each drawn
+where it sits on the standing pet). The pet then stops cutting the garment along the arm
+boxes: the main picture stays **whole** on the body and each sleeve picture turns with its
+own arm. Use it for a top with wide or hanging sleeves — cut along the arm boxes they tore
+at the shoulder, and the strip above y = 606 was carried off by the head.
+
+Unlike the leg pictures above, the main file is still drawn on the body, so the sleeves must
+**not** also be left in it, or a stale copy stays stuck to the torso when an arm moves.
+`top1.png` therefore holds only the bodice, and the Dress Up icon (which is the main picture)
+shows the bodice without its sleeves. `top1` keeps `stiff: true`; do **not** add
+`cuffs: true` — that glues the sleeves to the body and holds the arms still.
+
 More of one kind: add the number (`top2.png`), then add `"top2"` to that list in
 `outfit_config.js`. A new skirt or dress that hangs: `{ id: "skirt2", hangs: true }`.
 
