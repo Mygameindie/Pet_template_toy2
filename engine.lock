@@ -4,7 +4,7 @@
   "hash": "sha256:e858b0be8bfddb705b5afda01425dc8aceaa2e4730f4892389b11637b230a241",
   "source": {
     "repo": "Mygameindie/Pet_template_toy",
-    "ref": "improve/one-piece-sleeves",
-    "commit": "75863f8f7543c0f95488ce5cc652f0db7cdad98c"
+    "ref": "engine-v1.1.1",
+    "commit": "324d3b4686ab07b74b1ffbb2ad4594f2d5576afa"
   }
 }
