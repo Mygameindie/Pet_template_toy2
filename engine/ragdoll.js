@@ -1109,9 +1109,9 @@
           const y0 = Math.max(0, Math.floor(Math.min(575, joint.y - radius) * cs));
           const y1 = Math.min(CH, Math.ceil(Math.max(def.region.y1, joint.y + radius) * cs));
           let tail = 0;
-          // The sleeve extends outwards from the joint. A small diagonal
-          // taper below the shoulder keeps wide bodice edges on the torso.
-          const edge = dy => radius * 0.75 + Math.max(0, dy) * 0.16;
+          // Let the sleeve reach the shoulder at the top, then follow the
+          // diagonal armpit seam so the bodice stays on the torso.
+          const edge = dy => radius * 0.35 + Math.max(0, dy) * 0.52;
           const candidate = (dx, dy, inset) => {
             const rr = radius - inset;
             return dx * dx + dy * dy <= rr * rr ||
@@ -1125,9 +1125,9 @@
               const dx = (x + 0.5) / cs - joint.x;
               if (!candidate(dx, dy, 0)) continue;
               mask[i] = 1;
-              // A chest edge alone is not a sleeve. Start on the outer
-              // arm, then grow inward through the rounded shoulder cap.
-              if (sign * dx >= radius + 5 && sign * dx >= edge(dy)) {
+              // Seed from well inside the sleeve. A wide bodice by
+              // itself should never produce a moving shoulder cap.
+              if (sign * dx >= radius + 14 && sign * dx >= edge(dy) + 8) {
                 mask[i] = 2;
                 queue[tail++] = i;
               }
@@ -1150,9 +1150,10 @@
             const i = queue[q], j = i * 4, x = i % CW, y = Math.floor(i / CW);
             data.data.set(pixels.subarray(j, j + 4), j);
             const dx = (x + 0.5) / cs - joint.x, dy = (y + 0.5) / cs - joint.y;
-            // Retain a narrow lip of the same artwork on the torso to
-            // cover antialiasing and small relative shoulder shifts.
-            if (candidate(dx, dy, overlap)) torso.data[j + 3] = 0;
+            // Share a narrow lip at the round joint to cover small shifts.
+            // Outside the joint, only the moving sleeve owns these pixels.
+            const cap = Math.hypot(dx, dy) <= radius;
+            if (candidate(dx, dy, overlap) || !cap) torso.data[j + 3] = 0;
           }
           sleeve.x.putImageData(data, 0, 0);
           const b = bboxOf(sleeve.x);
@@ -1160,8 +1161,10 @@
           const c = mk(b.x1 - b.x0, b.y1 - b.y0);
           c.getContext('2d').drawImage(sleeve.c, -b.x0, -b.y0);
           const tip = CFG.particles[def.child];
+          const jointPixel = Math.floor(joint.y * cs) * CW + Math.floor(joint.x * cs);
           sleeves.push({
             id: id + '_round_cloth', pivot: def.pivot, child: def.child,
+            shoulderCovered: mask[jointPixel] === 2 && pixels[jointPixel * 4 + 3] > 127,
             canvas: c, lift: def.lift,
             ox: joint.x * cs - b.x0, oy: joint.y * cs - b.y0,
             restAngle: Math.atan2(tip.y - joint.y, tip.x - joint.x),
@@ -1282,12 +1285,13 @@
           ctx.drawImage(part.canvas, -part.ox * inv, -part.oy * inv, part.canvas.width * inv, part.canvas.height * inv);
         }
         ctx.restore();
-        placed[part.id] = { x: ax, y: ay, ang, pivot: part.pivot };
+        placed[part.id] = { x: ax, y: ay, ang, pivot: part.pivot, shoulderCovered: part.shoulderCovered };
         if (part.id === 'body') this.drawShoulders(ctx, originX, originY, th, placed, 'armpits');
       }
       // The shoulder lines go on last: the head picture's neck covers the top of
       // the shoulders, and drawn under it the lines vanished, leaving the arms
       // looking stuck straight into the chest.
+      // A moving sleeve already has its own outline over the shoulder.
       this.drawShoulders(ctx, originX, originY, th, placed, 'shoulders');
     }
 
@@ -1458,7 +1462,7 @@
 
       for (const L of which === 'shoulders' ? CFG.shoulderLines || [] : []) {
         const t = placed[L.part];
-        if (!t) continue;
+        if (!t || placed[L.part + '_round_cloth']?.shoulderCovered) continue;
         const P = CFG.particles[t.pivot];
         const onArm = q => {
           const dx = (q[0] - P.x) * k, dy = (q[1] - P.y) * k;
