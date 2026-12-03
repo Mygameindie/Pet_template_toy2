@@ -113,6 +113,8 @@
       stiff: entry.stiff,
       whole: entry.whole,
       cuffs: entry.cuffs,
+      onePieceSleeves: entry.onePieceSleeves,
+      sleeveCutY: entry.sleeveCutY,
       suit: entry.suit,
       blows: entry.blows,
     };
@@ -204,6 +206,9 @@
             blows: it.blows === undefined ? c.blows : it.blows,
             whole: !!it.whole,
             cuffs: !!it.cuffs,
+            onePieceSleeves: it.onePieceSleeves === undefined ? (c.key === "top" || c.key === "dress") : !!it.onePieceSleeves,
+            sleeveCutY: it.sleeveCutY,
+            category: c.key,
             suit: it.suit === undefined ? !!c.suit : !!it.suit,
           };
         });
@@ -1285,6 +1290,20 @@
   // layer (optional): "over" / "under" / "armL" / "armR" draws that extra layer.
   // With neither, every layer of each item is drawn (under, main, over, sleeves)
   // so a plain sprite looks the same as the ragdoll built from it.
+  // New tops/dresses use a single continuous upper mesh. Older sidecar
+  // sleeves, deliberately fixed cuffs and whole/suit items retain their route.
+  function usesSleeveMesh(it) {
+    const loaded = im => im && !im._failed && im.complete && im.naturalWidth > 0;
+    return it.onePieceSleeves && !it.cuffs && !it.whole && !it.suit &&
+      !loaded(it.armL) && !loaded(it.armR);
+  }
+  // Keep the dress skirt on the existing cloth solver. The artist can move
+  // this dividing line to the waist of a particular dress in source pixels.
+  function meshCut(it) {
+    if (it.category !== "dress" && !it.hangs && !it.blows) return 1134;
+    const y = it.sleeveCutY ?? (typeof it.blows === "number" ? it.blows : 866);
+    return Number.isFinite(y) ? Math.max(606, Math.min(1134, y)) : 866;
+  }
   function drawLayers(ctx, x, y, w, h, petIndex, behind, only, layer) {
     if (window._modeName === "shower") return false;
     const p = typeof petIndex === "number" ? petIndex : activePet();
@@ -1303,15 +1322,29 @@
         const hex = COLORS[(window.clothingColors[p] && window.clothingColors[p][k]) || DEFAULT_COLOR] || null;
         return safeDraw(ctx, hex ? tintedImage(im, hex) : im, x, y, w, h);
       };
+      const mesh = !catBehind && usesSleeveMesh(it);
+      if (layer === "meshUpper") {
+        if (!behind && mesh) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(x, y, w, h * meshCut(it) / 1134);
+          ctx.clip();
+          if (extra("img")) drew = true;
+          if (extra("over")) drew = true;
+          ctx.restore();
+        }
+        return;
+      }
       if (layer) {
+        let requested = layer;
         // A sleeve goes on the arm it is drawn over, whichever name it has
         // (_arm_L may mean the character's own left, on the right of the picture).
         if (layer === "armL" || layer === "armR") {
           const want = layer === "armL" ? "L" : "R";
           const swap = layer === "armL" ? "armR" : "armL";
-          if (it[layer] && it[layer]._side && it[layer]._side !== want) layer = swap;
+          if (it[layer] && it[layer]._side && it[layer]._side !== want) requested = swap;
         }
-        if (!behind && !catBehind && extra(layer)) drew = true;
+        if (!behind && !catBehind && extra(requested)) drew = true;
         return;
       }
       const full = !only && !behind && !catBehind;
@@ -1326,7 +1359,20 @@
         const piece = catBehind ? it.img : it.back;
         if (piece && drawCloth(ctx, p, k, id, piece, x, y, w, h, true, catBehind ? null : it.img)) drew = true;
       } else if (!catBehind) {
-        if (drawCloth(ctx, p, k, id, it.img, x, y, w, h, false)) drew = true;
+        // Filtered calls build ragdoll layers, not the normal flat sprite.
+        // Only the lower half of a mesh dress belongs to the skirt solver;
+        // a shirt is entirely on the mesh. The normal sprite stays untouched.
+        if (only && mesh) {
+          const cut = h * meshCut(it) / 1134;
+          if (cut < h) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(x, y + cut, w, h - cut);
+            ctx.clip();
+            if (drawCloth(ctx, p, k, id, it.img, x, y, w, h, false)) drew = true;
+            ctx.restore();
+          }
+        } else if (drawCloth(ctx, p, k, id, it.img, x, y, w, h, false)) drew = true;
       }
       if (full) {
         if (extra("over")) drew = true;

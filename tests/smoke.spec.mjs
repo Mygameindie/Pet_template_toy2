@@ -253,3 +253,36 @@ test.describe("two pets", () => {
     expect(problems).toEqual([]);
   });
 });
+
+
+// A connected upper garment must be one mesh, with independent arm weights,
+// rather than copies sliced off into arm parts.
+test("one-piece garment mesh follows both arm joints", async ({ page }) => {
+  await openGame(page);
+  const result = await page.evaluate(() => {
+    const cfg = window.RAGDOLL_CONFIG, body = new window.PetRagdoll.Ragdoll();
+    const mk = () => { const c = document.createElement("canvas"); c.width = cfg.SRC_W; c.height = cfg.SRC_H; return c; };
+    const imgs = {};
+    for (const name of ["body", "arm_L", "arm_R", "head"]) {
+      const c = mk(); c.getContext("2d").fillRect(400, 630, 20, 20); imgs[name] = c;
+    }
+    const garment = mk(), x = garment.getContext("2d");
+    x.fillStyle = "#ff0000"; x.fillRect(160, 620, 530, 155);
+    body.layout(1);
+    body.buildArt(imgs, null, 1, null, null, null, null, null, null, { meshUpper: garment });
+    const part = body.parts.find(p => p.id === "garment_mesh");
+    if (!part) return { mesh: false };
+    const left = part.mesh.pts.some(q => q.wa.arm_L > .99 && q.wa.arm_R === 0);
+    const right = part.mesh.pts.some(q => q.wa.arm_R > .99 && q.wa.arm_L === 0);
+    const center = part.mesh.pts.some(q => Math.abs(q.sx) < 20 && q.wa.arm_L === 0 && q.wa.arm_R === 0);
+    const ctx = mk().getContext("2d");
+    const rest = body.drawMesh(ctx, part, 1, 0);
+    body.p.HL.y -= 150;
+    const leftMoves = body.drawMesh(ctx, part, 1, 0);
+    body.snapToPose();
+    body.p.HR.y -= 150;
+    const rightMoves = body.drawMesh(ctx, part, 1, 0);
+    return { mesh: true, left, right, center, rest, leftMoves, rightMoves };
+  });
+  expect(result).toEqual({ mesh: true, left: true, right: true, center: true, rest: false, leftMoves: true, rightMoves: true });
+});

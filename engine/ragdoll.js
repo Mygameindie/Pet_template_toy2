@@ -662,7 +662,9 @@
       // stiff garments stay whole. Without them the old cuts are used.
       const armPic = id => armCloth && armCloth[id] && armCloth[id].getContext('2d').getImageData(0, 0, CW, CH).data.some((v, i) => i % 4 === 3 && v > 6);
       const armArt = !!(armPic('arm_L') || armPic('arm_R') || (armCloth && armCloth.armArt));
-      const hasRegion = p => p.region && !(armArt && (p.id === 'arm_L' || p.id === 'arm_R'));
+      // The old sidecar switch only applies to the legacy stiff layer, not
+      // to other worn items such as gloves. Unified tops have their own mesh.
+      const hasRegion = p => p.region;
 
       const bboxOf = (ctx) => {
         const d = ctx.getImageData(0, 0, CW, CH).data;
@@ -774,7 +776,7 @@
       const chestParts = CFG.parts.filter(p => p.offset && p.region && p.region.t === 'ellipse' && imgs[p.file]);
       // Above the top of the chest (the neckline, the tops of the shoulders) it
       // doesn't bounce at all, so a collar stays round the neck.
-      const chestMesh = (c, ox, oy) => meshOf(c, ox, oy, 'N', (ax, ay) => {
+      const chestWeights = (ax, ay) => {
         const wt = {};
         for (const q of chestParts) {
           const r = q.region;
@@ -784,8 +786,32 @@
           const neck = nt * nt * (3 - 2 * nt);
           wt[q.offset] = neck * (e <= 0.75 ? 1 : e >= 1.8 ? 0 : 0.5 + 0.5 * Math.cos(Math.PI * (e - 0.75) / 1.05));
         }
-        return { wc: wt };
-      }, FINE_CELLS);
+        return wt;
+      };
+      const chestMesh = (c, ox, oy) => meshOf(c, ox, oy, 'N', (ax, ay) => ({ wc: chestWeights(ax, ay) }), FINE_CELLS);
+
+      // Skin the continuous garment to both shoulders and the torso. The
+      // outer sleeve follows its arm rigidly; a short smooth transition
+      // around the shoulder/armpit keeps connected pixels from pulling apart.
+      const smooth = t => { t = Math.max(0, Math.min(1, t)); return t * t * (3 - 2 * t); };
+      const sleeveMesh = (c, ox, oy) => meshOf(c, ox, oy, 'N', (ax, ay) => {
+        const wa = {};
+        const neckFade = smooth((ay - 575) / 31);
+        const lower = smooth((ay - 640) / 45);
+        for (const [id, sign] of [['arm_L', -1], ['arm_R', 1]]) {
+          const def = CFG.parts.find(p => p.id === id);
+          if (!def || !imgs[def.file]) continue;
+          const shoulder = CFG.particles[def.pivot];
+          const distance = sign * (ax - shoulder.x);
+          // Farther outward below the shoulder: keep the bodice sides
+          // stationary while the sleeves follow their own arms.
+          wa[id] = neckFade * smooth((distance - (5 + 25 * lower)) / 30);
+        }
+        const wc = chestWeights(ax, ay);
+        const torso = Math.max(0, 1 - (wa.arm_L || 0) - (wa.arm_R || 0));
+        for (const n in wc) wc[n] *= torso;
+        return { wa, wc };
+      }, 18);
       // The blowing part of a skirt: its pixels below the waistband line.
       let blowMask = null, blowY = 0;
       if (blow && cloth) {
@@ -1058,6 +1084,23 @@
         const topAt = out.findIndex(o => o.id === 'body_over');
         if (topAt >= 0) out.splice(topAt, 0, sleeve); else out.push(sleeve);
       }
+      // One continuous upper garment, drawn above the body/chest and under
+      // the head. Its own mesh, not the global sleeve-sidecar switch, moves it.
+      if (armCloth && armCloth.meshUpper) {
+        const b = bboxOf(armCloth.meshUpper.getContext('2d', { willReadFrequently: true }));
+        if (b) {
+          const c = mk(b.x1 - b.x0, b.y1 - b.y0);
+          c.getContext('2d').drawImage(armCloth.meshUpper, -b.x0, -b.y0);
+          const pv = CFG.particles.N, ch = CFG.particles.P;
+          const ox = pv.x * cs - b.x0, oy = pv.y * cs - b.y0;
+          const at = out.findIndex(o => o.id === 'head');
+          out.splice(at < 0 ? out.length : at, 0, {
+            id: 'garment_mesh', pivot: 'N', child: 'P', canvas: c, ox, oy,
+            restAngle: Math.atan2(ch.y - pv.y, ch.x - pv.x),
+            mesh: sleeveMesh(c, ox, oy),
+          });
+        }
+      }
       // The collar of a suit, over the neck (see buildArt's caller): rides with the chest.
       if (armCloth && armCloth.collar) {
         const r = mkRead(CW, CH);
@@ -1177,6 +1220,31 @@
         const dx = j.x - t.x, dy = j.y - t.y;
         chest[n] = { x: dx * ca - dy * sa, y: dx * sa + dy * ca };   // screen -> part frame
       }
+      // Arm transforms expressed in the torso layer's local coordinates.
+      // This matches the same joint/angle used by the independent arm sprite.
+      const arms = {};
+      if (part.id === 'garment_mesh') {
+        const origin = this.p[part.pivot], restOrigin = CFG.particles[part.pivot];
+        for (const id of ['arm_L', 'arm_R']) {
+          const def = CFG.parts.find(p => p.id === id);
+          if (!def) continue;
+          const a = this.p[def.pivot], b = this.p[def.child];
+          if (!a || !b) continue;
+          const source = CFG.particles[def.pivot];
+          const rel = Math.atan2(b.y - a.y, b.x - a.x) - this.restAng(def.pivot, def.child) - ang;
+          let dx = a.x - origin.x, dy = a.y - origin.y;
+          if (def.lift) {
+            const L = CFG.shoulderLift, th = this.frameAngle('torso');
+            const raise = def.lift * wrap(this.ang(def.pivot, def.child) - (this.restAng(def.pivot, def.child) + th)) / DEG;
+            const f = Math.max(0, Math.min(1.2, (raise - L.from) / (L.full - L.from)));
+            dx += Math.sin(th) * f * L.up * k + Math.cos(th) * f * L.in * k * def.lift;
+            dy += -Math.cos(th) * f * L.up * k + Math.sin(th) * f * L.in * k * def.lift;
+          }
+          arms[id] = { x: dx * ca - dy * sa, y: dx * sa + dy * ca,
+            sx: source.x - restOrigin.x, sy: source.y - restOrigin.y,
+            c: Math.cos(rel), s: Math.sin(rel) };
+        }
+      }
       const aL = this.hem.L.a, aR = this.hem.R.a;
       const lift = part.flare !== undefined ? this.skirtLift : 0;
       // Where each point goes, in the part's frame, CSS px.
@@ -1202,6 +1270,13 @@
           sx = rho * Math.sin(phi); sy = M.waist + rho * Math.cos(phi);
         }
         let x = sx * k, y = sy * k;
+        if (q.wa) for (const id in q.wa) {
+          const a = arms[id], w = q.wa[id];
+          if (!a || !w) continue;
+          const dx = (q.sx - a.sx) * k, dy = (q.sy - a.sy) * k;
+          x += w * (a.x + dx * a.c - dy * a.s - q.sx * k);
+          y += w * (a.y + dx * a.s + dy * a.c - q.sy * k);
+        }
         if (q.wc) for (const n in q.wc) { const d = chest[n], w = q.wc[n]; if (d && w) { x += d.x * w; y += d.y * w; } }
         X[i] = x; Y[i] = y;
         moved = Math.max(moved, Math.abs(x - q.sx * k), Math.abs(y - q.sy * k));

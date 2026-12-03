@@ -1,10 +1,10 @@
 {
   "canonical": false,
-  "version": "1.0.0",
-  "hash": "sha256:a8346b589cf0ec09b071304a41a717a88ab44224bbc3ef930a3beeb80129b817",
+  "version": "1.1.0",
+  "hash": "sha256:1e3d7e1401dc03d1b7b5dbd7a7038a7580ce00ad63a017adce5c41eacd3c7294",
   "source": {
     "repo": "Mygameindie/Pet_template_toy",
-    "ref": "engine-v1.0.0",
-    "commit": "aac536c2374567e6614860bb41fa2f46ef8c83ce"
+    "ref": "improve/one-piece-sleeves",
+    "commit": "6cabdc3f24542734a16b2bbe3dd1924532930239"
   }
 }
