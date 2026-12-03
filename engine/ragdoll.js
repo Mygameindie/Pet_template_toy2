@@ -1253,6 +1253,8 @@
         }
       }
       this.parts = out;
+      this.sleeveBodice = out.find(part => part.id === 'garment_mesh' && part.mesh);
+      this.joinedSleeves = out.filter(part => part.shoulderCovered);
       this.artScale = cs;
     }
 
@@ -1263,7 +1265,18 @@
       const inv = 1 / dpr;
       const th = this.frameAngle('torso');
       const placed = {};                   // where each part was drawn, for the shoulder lines
-      for (const part of this.parts) {
+      let parts = this.parts;
+      if (this.sleeveBodice && this.joinedSleeves.length) {
+        const raised = this.joinedSleeves.filter(part =>
+          -part.seam.sign * wrap(this.ang(part.pivot, part.child) - part.restAngle - th) > 35 * DEG);
+        if (raised.length) {
+          // A raised sleeve crosses in front of the bodice at the underarm.
+          // Keep the head over both and preserve the original seam at rest.
+          parts = parts.filter(part => !raised.includes(part));
+          parts.splice(parts.indexOf(this.sleeveBodice) + 1, 0, ...raised);
+        }
+      }
+      for (const part of parts) {
         const a = this.p[part.pivot], b = this.p[part.child];
         let ax = a.x, ay = a.y, ang;
         if (part.offset) {
