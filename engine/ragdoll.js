@@ -1114,7 +1114,7 @@
           // neckline and bodice outlines do not rotate with the sleeve.
           const edge = dy => {
             const t = Math.max(0, Math.min(1, (dy + 3) / (2.2 * radius)));
-            return radius * (0.11 + 1.07 * Math.sin(t * Math.PI / 2));
+            return radius * (0.11 + 1.07 * Math.sin(t * Math.PI / 2) + 0.34 * (1 - t) * Math.sin(t * Math.PI));
           };
           const seam = Array.from({ length: y1 - y0 }, (_, row) => edge((y0 + row + 0.5) / cs - joint.y));
           const candidate = (outward, dy, cut, inset) => {
