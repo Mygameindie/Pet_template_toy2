@@ -1,0 +1,113 @@
+# Pet sync, flow B (upstream) — the SAME file in every connected pet repo.
+#
+# A push to this repo's default branch that changes the shared engine
+# (engine/**, sync_engine.sh; L1) or its group's shared files (L2) is sent to
+# the hub as a pull request:
+#   L1 -> Mygameindie/Pet_template_toy (canonical engine), branch
+#         pet-sync/up/<repo>-<sha7>: the change is 3-way merged onto the
+#         newest engine, engine/VERSION gets the next patch number, engine.lock
+#         is re-locked. Label pet-sync: merged automatically when the Engine
+#         check passes (pet_sync_automerge.yml), then the release brings it to
+#         every connected repo. A conflict gets the label pet-sync-conflict and
+#         waits for a person.
+#   L2 -> the group master (label pet-sync-review, merged by a person).
+# Skipped when sync is paused (pet-sync/registry.json flags or the Actions
+# variable PET_SYNC_PAUSED=true), when a pushed commit carries a Pet-Sync-Id
+# trailer (it came from the sync: no loops), or when the sync bot pushed.
+# The logic lives in Pet_template_toy (tools/pet_sync_upstream.sh), read from
+# its default branch, so this file never needs to change. See docs/PET_SYNC.md.
+#
+# Needs the secret ENGINE_SYNC_TOKEN (push + pull request in the hub). Without
+# it the run is a dry run: it reports the PR it would open.
+name: Pet sync upstream
+
+on:
+  push:
+    branches-ignore:
+      - "pet-sync/**"
+      - "pet-sync-status"
+  workflow_dispatch:
+    inputs:
+      origin_sha:
+        description: "Commit of this repo to send (default: the default branch head)"
+        required: false
+      dry_run:
+        description: "Dry run: report the PR, push nothing"
+        type: boolean
+        default: true
+
+concurrency:
+  group: pet-sync-upstream
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  upstream:
+    name: Send shared-engine changes to the hub
+    if: github.event_name == 'workflow_dispatch' || github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Pet sync tools (Pet_template_toy, default branch)
+        uses: actions/checkout@v4
+        with:
+          repository: Mygameindie/Pet_template_toy
+          path: pet-sync-hub
+          sparse-checkout: |
+            tools
+            pet-sync
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Pause and loop guard
+        id: guard
+        env:
+          COMMITS: ${{ toJSON(github.event.commits.*.message) }}
+          ACTOR: ${{ github.actor }}
+          PET_SYNC_PAUSED: ${{ vars.PET_SYNC_PAUSED }}
+          PET_SYNC_BOT: ${{ vars.PET_SYNC_BOT }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          node -e 'const c=JSON.parse(process.env.COMMITS||"[]")||[];require("fs").writeFileSync("commit-messages.txt",c.join("\n\n"))'
+          actor="${ACTOR}"; [ "${EVENT}" = "workflow_dispatch" ] && actor=""
+          verdict="$(node pet-sync-hub/tools/petsync.mjs skip-upstream --repo "${GITHUB_REPOSITORY}" --messages-file commit-messages.txt --actor "${actor}")"
+          echo "${verdict}"
+          if [ "${verdict}" = "run" ]; then echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "### Pet sync upstream: skipped — ${verdict#skip }" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: L1 (shared engine) -> canonical template
+        if: steps.guard.outputs.run == 'true'
+        env:
+          SYNC_TOKEN: ${{ (github.event_name == 'push' || inputs.dry_run == false) && secrets.ENGINE_SYNC_TOKEN || '' }}
+          DRY_RUN: ${{ (github.event_name == 'push' || inputs.dry_run == false) && '0' || '1' }}
+          ORIGIN_BEFORE: ${{ github.event.before }}
+          ORIGIN_SHA: ${{ inputs.origin_sha || github.sha }}
+          LAYER: L1
+          WORK: ${{ runner.temp }}/pet-sync-l1
+          RESULT_FILE: ${{ runner.temp }}/pet-sync-results/l1.json
+        run: |
+          mkdir -p "$(dirname "${RESULT_FILE}")"
+          bash pet-sync-hub/tools/pet_sync_upstream.sh "${GITHUB_REPOSITORY}" "${ORIGIN_SHA}"
+      - name: L2 (group files) -> group master
+        if: steps.guard.outputs.run == 'true'
+        env:
+          SYNC_TOKEN: ${{ (github.event_name == 'push' || inputs.dry_run == false) && secrets.ENGINE_SYNC_TOKEN || '' }}
+          DRY_RUN: ${{ (github.event_name == 'push' || inputs.dry_run == false) && '0' || '1' }}
+          ORIGIN_SHA: ${{ inputs.origin_sha || github.sha }}
+          LAYER: L2
+          WORK: ${{ runner.temp }}/pet-sync-l2
+          RESULT_FILE: ${{ runner.temp }}/pet-sync-results/l2.json
+        run: bash pet-sync-hub/tools/pet_sync_upstream.sh "${GITHUB_REPOSITORY}" "${ORIGIN_SHA}"
+      - name: Keep the result
+        if: always() && steps.guard.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pet-sync-upstream
+          path: ${{ runner.temp }}/pet-sync-results/
+          if-no-files-found: ignore
+          retention-days: 14

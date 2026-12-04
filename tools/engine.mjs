@@ -26,7 +26,9 @@
 //   pull   --from SRC_DIR [--dir D] [--repo owner/name] [--ref R]
 //          other templates: copy engine/ from a checkout of the canonical
 //          template and pin it (repo/ref/commit are read from SRC_DIR's git)
-//   targets [--dir D]                      sync_targets.txt as a JSON array
+//   targets [--dir D] [--repo R [--registry F]]   sync_targets.txt as a JSON
+//          array; with --repo it must match the pet-sync registry (paused
+//          games are left out)
 //   version [--dir D]                      print engine/VERSION
 // Exit code 0 = ok, 1 = check failed, 2 = usage error.
 // ===========================================================
@@ -262,12 +264,25 @@ function pull(opts) {
   return 0;
 }
 
-function targets(opts) {
+// With --repo owner/name, sync_targets.txt must list exactly the games the
+// pet-sync registry gives this template (tools/petsync.mjs; --registry F or
+// $PET_SYNC_REGISTRY or pet-sync/registry.json), and paused games are left out.
+async function targets(opts) {
   const dir = path.resolve(opts.dir || ".");
   const f = path.join(dir, "sync_targets.txt");
-  const list = fs.existsSync(f)
+  let list = fs.existsSync(f)
     ? fs.readFileSync(f, "utf8").split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith("#"))
     : [];
+  if (opts.repo && opts.repo !== true) {
+    const ps = await import("./petsync.mjs");
+    const { registry } = ps.load(opts);
+    const m = ps.targetsMismatch(registry, opts.repo, list);
+    if (!m.ok) {
+      console.error(`ERROR: sync_targets.txt does not match pet-sync/registry.json for ${opts.repo}: missing [${m.missing.join(", ")}], not registered [${m.extra.join(", ")}]`);
+      return 1;
+    }
+    list = list.filter(t => !ps.isPaused(registry, t).paused);
+  }
   console.log(JSON.stringify(list));
   return 0;
 }
@@ -283,5 +298,5 @@ if (!cmds[cmd]) {
   console.error("usage: node tools/engine.mjs <hash|version|check|lock|pull|targets> [options] (see the top of this file)");
   process.exit(2);
 }
-try { process.exit(cmds[cmd](opts)); }
+try { process.exit(await cmds[cmd](opts)); }
 catch (e) { console.error(`ERROR: ${e.message}`); process.exit(1); }

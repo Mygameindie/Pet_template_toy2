@@ -37,6 +37,19 @@ images/           PER-GAME — all art.
 index.html        PER-GAME — page title + script list.
 ```
 
+## Pet sync (automatic, both directions)
+
+The shared engine is synced automatically between the connected repos
+(Pet_template_toy, Seafairycookiepet, Pet_template_toy2, Devilangelpet, Temu).
+An edit of `engine/` or `sync_engine.sh` pushed to the default branch of ANY
+of them is sent to `Pet_template_toy` as a pull request, merged when its
+checks pass, released as the next engine version (`engine/VERSION`) and
+brought to all of them, each game tested before it is updated. Game content
+(art, audio, `game_config.js` and its pet count, outfits, items, `index.html`)
+is never written by the sync. Pause it with the Actions variable
+`PET_SYNC_PAUSED` = `true`. How it works, pausing, registering a repo and
+troubleshooting: [docs/PET_SYNC.md](https://github.com/Mygameindie/Pet_template_toy/blob/HEAD/docs/PET_SYNC.md).
+
 ## How to change something
 
 **Game behavior for every game** (physics, a mode, a bug fix):
@@ -47,9 +60,11 @@ index.html        PER-GAME — page title + script list.
    this template AND on `Pet_template_toy2` with the new engine. If you also
    change `Pet_template_toy2` for it, use a branch with the **same name** there:
    the check then tests the two branches together.
-3. Merge. The **Release engine to games** workflow tests again and publishes
-   the release tag `engine-v<version>`. A merge never writes to a game.
-4. Release it to this template's games by hand: Actions tab -> **Release
+3. Merge. The **Release engine to games** workflow tests again, publishes
+   the release tag `engine-v<version>` and (pet sync) releases the new
+   version automatically: to this template's games, and as an auto-merged
+   pin PR to `Pet_template_toy2`, which then releases to its games.
+4. You can also release by hand: Actions tab -> **Release
    engine to games** -> Run workflow. First leave **Dry run** ticked: every
    game in `sync_targets.txt` gets the new engine in a throw-away copy and is
    smoke-tested; nothing is pushed. When the dry run is green, run it again
@@ -61,19 +76,21 @@ index.html        PER-GAME — page title + script list.
    then `npm run engine:pull -- --from ../engine-src`, commit, open a pull
    request, merge, then do step 4 in `Pet_template_toy2` for its games.
 
-Never edit `engine/` inside a game repo (Seafairycookiepet, Devilangelpet, Temu) or in
+Without pet sync, never edit `engine/` inside a game repo (Seafairycookiepet, Devilangelpet, Temu) or in
 `Pet_template_toy2`: the Engine check fails on a changed copy ("engine
-drift"), and the next release overwrites it.
+drift"), and the next release overwrites it. With pet sync, an edit pushed
+to a connected repo's default branch is sent upstream instead (see above).
 
 **Checks and releases on GitHub** (Actions tab):
 - *Engine check* (every push and pull request): engine drift, smoke tests.
   A pull request into the default branch of `Pet_template_toy2` also needs
   its engine pinned to a release tag; a work branch may pin a branch of
   `Pet_template_toy` while both are being changed (a warning, not an error).
-- *Release engine to games*: on a push to the default branch it only runs
-  the checks (and publishes the release tag in `Pet_template_toy`). Games are
-  written only by a manual run with Dry run unticked. The run summary lists
-  the stages (gate, tag, plan) and one row per game: engine before, candidate,
+- *Release engine to games*: a push to the default branch that brings a new
+  engine version releases it to the games (pet sync); any other push only
+  runs the checks (and publishes the release tag in `Pet_template_toy`). A
+  manual run releases too (Dry run ticked: test only). The run summary lists
+  the stages (gate, tag, plan, pin) and one row per game: engine before, candidate,
   engine after this run (unchanged after a dry run or a failed push), smoke
   tests and result. A failed stage or game fails the run, so a partial
   release shows as a failed run.
