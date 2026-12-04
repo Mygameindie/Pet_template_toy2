@@ -76,7 +76,7 @@ for (const e of registry.repos) {
     if (info.default_branch !== e.defaultBranch) add("info", e.name, `default branch is ${info.default_branch} (registry note says ${e.defaultBranch}; tools read it live)`);
     const dir = path.join(tmp, e.name.replace("/", "_"));
     sh("git", ["clone", "--quiet", "--depth", "1", "--filter=blob:none", "--sparse", "--branch", info.default_branch, `https://github.com/${e.name}.git`, dir]);
-    sh("git", ["-C", dir, "sparse-checkout", "set", "--no-cone", "/engine/", "/game_config.js", "/engine.lock", "/sync_engine.sh", "/.github/workflows/pet_sync_upstream.yml"]);
+    sh("git", ["-C", dir, "sparse-checkout", "set", "--no-cone", "/engine/", "/game_config.js", "/engine.lock", "/sync_engine.sh", "/index.html", "/.github/workflows/pet_sync_upstream.yml"]);
     row.head = sh("git", ["-C", dir, "rev-parse", "--short", "HEAD"]);
     row.lastCommit = sh("git", ["-C", dir, "log", "-1", "--format=%cI %s"]);
     const sync = sh("git", ["-C", dir, "log", "-1", "--format=%B"]);
@@ -89,6 +89,11 @@ for (const e of registry.repos) {
     else if (ps.cmpSemver(row.version, newest) < 0) { row.engine = `⚠️ behind (${newest} released)`; add("warning", e.name, `on engine ${row.version}, newest release is ${newest}`); }
     else if (ps.cmpSemver(row.version, newest) > 0) { row.engine = "❌ newer than canonical"; add("error", e.name, `engine ${row.version} is newer than the canonical ${newest}`); }
     else row.engine = "✅ newest release";
+    // index.html is protected (never synced): which engine files it loads, and their ?v= cache-bust tokens
+    const html = tryj(() => fs.readFileSync(path.join(dir, "index.html"), "utf8"), "");
+    row.engineRefs = [...new Set([...html.matchAll(/engine\/[\w.-]+\.(?:js|css)/g)].map(m => m[0]))];
+    row.cacheTokens = [...new Set([...html.matchAll(/engine\/[\w.-]+\.(?:js|css)\?v=([^"'&\s>]+)/g)].map(m => m[1]))];
+    for (const f of row.engineRefs) if (!fs.existsSync(path.join(dir, f))) add("warning", e.name, `index.html loads ${f}, which is not in its engine/`);
     row.petCount = tryj(() => ps.petCount(dir), "?");
     if (row.petCount !== e.petCount) add("error", e.name, `game_config.js has ${row.petCount} pet(s), the registry says ${e.petCount}`);
     const wf = tryj(() => fs.readFileSync(path.join(dir, ".github/workflows/pet_sync_upstream.yml"), "utf8"));
@@ -112,6 +117,19 @@ for (const e of registry.repos) {
   }
 }
 fs.rmSync(tmp, { recursive: true, force: true });
+
+// An engine release that ADDS an engine file needs a script/link tag in each
+// game's index.html (protected, never synced): warn when the group master
+// loads an engine file that a member does not.
+for (const row of rows) {
+  const e = registry.repos.find(x => x.name === row.repo);
+  const master = rows.find(x => x.repo === e.master);
+  if (!master || master === row || !master.engineRefs || !row.engineRefs) continue;
+  const missing = master.engineRefs.filter(f => !row.engineRefs.includes(f));
+  if (missing.length) add("warning", row.repo, `index.html does not load ${missing.join(", ")} (loaded by ${master.repo}); add the tag by hand — index.html is never synced`);
+}
+const tokens = rows.map(r => `${r.repo.split("/")[1]}: ${(r.cacheTokens || []).join(", ") || "none"}`).join("; ");
+add("info", "all", `index.html ?v= cache-bust tokens of engine files are not changed by a sync (browsers may keep an older engine cached until they change): ${tokens}`);
 
 // ------------------------------------------------------------ pet-sync PRs in the hubs
 const hubs = [...new Set([manifest.L1.hub, ...Object.values(manifest.L2).map(x => x.hub)])];
