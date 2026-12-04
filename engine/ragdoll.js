@@ -75,6 +75,8 @@
   const ARM_LIMITS = CFG.limits.filter(L => L.tip === 'HL' || L.tip === 'HR');
 
   const wrap = a => { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; };
+  const TINTS = new WeakMap();          // part canvas -> Map(tint -> tinted copy), see tinted()
+  const TINT_COLORS = new Map();        // "colour|tint" -> tinted CSS colour, see tintedColor()
 
   class Ragdoll {
     constructor() {
@@ -660,23 +662,34 @@
       // Sleeves drawn as their own per-arm pictures (<garment>_arm_L/_arm_R.png):
       // when the worn garments have them, nothing is cut along the arms and the
       // stiff garments stay whole. Without them the old cuts are used.
-      const armPic = id => armCloth && armCloth[id] && armCloth[id].getContext('2d').getImageData(0, 0, CW, CH).data.some((v, i) => i % 4 === 3 && v > 6);
+      const armPic = id => {
+        if (!armCloth || !armCloth[id]) return false;
+        const d = armCloth[id].getContext('2d').getImageData(0, 0, CW, CH).data;
+        for (let i = 3; i < d.length; i += 4) if (d[i] > 6) return true;
+        return false;
+      };
       const armArt = !!(armPic('arm_L') || armPic('arm_R') || (armCloth && armCloth.armArt));
       // The old sidecar switch only applies to the legacy stiff layer, not
       // to other worn items such as gloves. Unified tops have their own mesh.
       const hasRegion = p => p.region;
 
       const bboxOf = (ctx) => {
+        // Same box as checking every pixel, but it skips what cannot change
+        // it: the empty rows above and below, and the middle of each row
+        // between the leftmost and rightmost opaque pixel found so far.
         const d = ctx.getImageData(0, 0, CW, CH).data;
-        let x0 = CW, y0 = CH, x1 = -1, y1 = -1;
-        for (let y = 0; y < CH; y++) {
-          for (let x = 0; x < CW; x++) {
-            if (d[(y * CW + x) * 4 + 3] > 6) {
-              if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
-            }
-          }
+        const on = (x, y) => d[(y * CW + x) * 4 + 3] > 6;
+        const rowHas = y => { for (let x = 0; x < CW; x++) if (on(x, y)) return true; return false; };
+        let y0 = 0, y1 = CH - 1;
+        while (y0 < CH && !rowHas(y0)) y0++;
+        if (y0 === CH) return null;
+        while (y1 > y0 && !rowHas(y1)) y1--;
+        let x0 = CW, x1 = -1;
+        for (let y = y0; y <= y1; y++) {
+          for (let x = 0; x < x0; x++) if (on(x, y)) { x0 = x; break; }
+          for (let x = CW - 1; x > x1; x--) if (on(x, y)) { x1 = x; break; }
         }
-        return x1 < 0 ? null : { x0, y0, x1: x1 + 1, y1: y1 + 1 };
+        return { x0, y0, x1: x1 + 1, y1: y1 + 1 };
       };
 
       const shape = (ctx, r) => {
@@ -1256,11 +1269,55 @@
       this.artScale = cs;
     }
 
+    // A copy of `src` with the CSS filter `tint` baked in, made once per
+    // picture and tint. A live ctx.filter re-filters every part on every
+    // frame, which cost a borrowed-art character (drawFilter) most of the
+    // frame; drawing a ready copy costs the same as drawing the plain one.
+    // Part canvases are made new by every buildArt, so a cached copy is
+    // never out of date.
+    tinted(src, tint) {
+      let byTint = TINTS.get(src);
+      if (!byTint) TINTS.set(src, byTint = new Map());
+      let c = byTint.get(tint);
+      if (!c) {
+        c = document.createElement('canvas');
+        c.width = src.width; c.height = src.height;
+        const x = c.getContext('2d');
+        x.filter = tint;
+        x.drawImage(src, 0, 0);
+        byTint.clear();                    // one tint per picture is all a character uses
+        byTint.set(tint, c);
+      }
+      return c;
+    }
+
+    // A CSS colour with the CSS filter `tint` applied, for the shapes that
+    // draw() paints itself (the skin over the armpits).
+    tintedColor(color, tint) {
+      const key = color + '|' + tint;
+      if (!TINT_COLORS.has(key)) {
+        const c = document.createElement('canvas');
+        c.width = c.height = 1;
+        const x = c.getContext('2d', { willReadFrequently: true });
+        x.filter = tint;
+        x.fillStyle = color;
+        x.fillRect(0, 0, 1, 1);
+        const d = x.getImageData(0, 0, 1, 1).data;
+        TINT_COLORS.set(key, d[3] ? `rgb(${d[0]},${d[1]},${d[2]})` : color);
+      }
+      return TINT_COLORS.get(key);
+    }
+
     // Draw onto `ctx`, whose origin sits at screen (originX, originY) and whose
     // units are CSS px. Parts are stored at device resolution, hence 1/dpr.
-    draw(ctx, originX, originY, dpr) {
+    // `tint` (optional): a CSS filter (game_config.js drawFilter) for a
+    // character drawn with another character's art. Same look as setting
+    // ctx.filter around draw(), at the cost of a plain draw.
+    draw(ctx, originX, originY, dpr, tint) {
       if (!this.parts) return;
       const inv = 1 / dpr;
+      const tone = tint && tint !== 'none' && typeof document !== 'undefined' ? tint : null;
+      this._tone = tone;
       const th = this.frameAngle('torso');
       const placed = {};                   // where each part was drawn, for the shoulder lines
       for (const part of this.parts) {
@@ -1302,8 +1359,9 @@
           ctx.scale(1 + SKIRT_WIDEN * lift, 1 - SKIRT_FOLD * lift);
           ctx.translate(0, -hy);
         }
-        if (!(part.mesh && this.drawMesh(ctx, part, inv, ang))) {
-          ctx.drawImage(part.canvas, -part.ox * inv, -part.oy * inv, part.canvas.width * inv, part.canvas.height * inv);
+        const pic = tone ? this.tinted(part.canvas, tone) : part.canvas;
+        if (!(part.mesh && this.drawMesh(ctx, part, inv, ang, pic))) {
+          ctx.drawImage(pic, -part.ox * inv, -part.oy * inv, pic.width * inv, pic.height * inv);
         }
         ctx.restore();
         placed[part.id] = { x: ax, y: ay, ang, pivot: part.pivot, shoulderCovered: part.shoulderCovered };
@@ -1327,7 +1385,7 @@
     // Every cell is drawn as two triangles, each stretched from the picture to
     // where its corners went, so the layer bends smoothly with no gaps.
     // Returns false (draw it flat) when nothing has moved.
-    drawMesh(ctx, part, inv, ang) {
+    drawMesh(ctx, part, inv, ang, pic = part.canvas) {
       const k = this.k, M = part.mesh, pts = M.pts;
       const ca = Math.cos(-ang), sa = Math.sin(-ang);
       const chest = {};
@@ -1400,7 +1458,7 @@
       }
       if (moved < 0.25) return false;
 
-      const cv = part.canvas, row = M.nx + 1;
+      const cv = pic, row = M.nx + 1;
       // Each cell is drawn as one patch of the picture stretched onto the
       // parallelogram that best fits where its four corners went (no clipping,
       // which is what makes this cheap). A couple of px of overlap hides the
@@ -1462,7 +1520,8 @@
         ctx.save();
         ctx.globalAlpha = alpha;
         // Skin over the gap...
-        ctx.fillStyle = this.skin || '#fde2cf';
+        const skin = this.skin || '#fde2cf';
+        ctx.fillStyle = this._tone ? this.tintedColor(skin, this._tone) : skin;
         ctx.beginPath();
         ctx.moveTo(X(a), Y(a));
         ctx.quadraticCurveTo(X(c), Y(c), X(b), Y(b));

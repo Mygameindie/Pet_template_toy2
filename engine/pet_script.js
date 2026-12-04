@@ -863,9 +863,10 @@
       if (window.PetFace && window.PetFace.shyImg && !pet._toyActive) img = window.PetFace.shyImg(img, i);
 
       if (isRag(pet, i) && pet.body && pet.body.parts) {
+        // The tint is baked into cached copies of the parts (ragdoll.js
+        // tinted()); a live ctx.filter here cost most of each frame.
         ctx.save();
-        if (pet.tintArt) ctx.filter = pet.drawFilter;
-        pet.body.draw(ctx, 0, 0, hdDpr());
+        pet.body.draw(ctx, 0, 0, hdDpr(), pet.tintArt ? pet.drawFilter : null);
         ctx.restore();
         return;
       }

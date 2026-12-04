@@ -285,11 +285,21 @@ test("one-piece garment has independent round shoulder cuts", async ({ page }) =
     const L = find("arm_L_round_cloth"), R = find("arm_R_round_cloth"), T = find("garment_mesh");
     const SL = cfg.particles.SL, SR = cfg.particles.SR, r = cfg.sleeveJoint.radius;
     const dx = Math.round(r * .6), dy = Math.round(r * .95);
-    const left = !!L && L.pivot === "SL" && L.child === "HL" && alpha(L, SL.x + dx, SL.y) > 0;
-    const right = !!R && R.pivot === "SR" && R.child === "HR" && alpha(R, SR.x - dx, SR.y) > 0;
+    // The cap is cut along a seam just outside each shoulder joint: the
+    // sleeve keeps the arm side, the bodice keeps the inner side (so a
+    // neckline does not turn with the arm), and the two overlap along the seam.
+    // arm_L is on the left of the picture: its outward side is -x.
+    const left = !!L && L.pivot === "SL" && L.child === "HL" && alpha(L, SL.x - dx, SL.y) > 0 &&
+      alpha(L, SL.x + dx, SL.y) === 0;
+    const right = !!R && R.pivot === "SR" && R.child === "HR" && alpha(R, SR.x + dx, SR.y) > 0 &&
+      alpha(R, SR.x - dx, SR.y) === 0;
     const round = alpha(L, SL.x + dx, SL.y + dy) === 0 && alpha(R, SR.x - dx, SR.y + dy) === 0;
     const center = alpha(T, cfg.particles.N.x, SL.y + 55) === 255;
-    const overlap = alpha(L, SL.x + r - 2, SL.y) > 0 && alpha(T, SL.x + r - 2, SL.y) > 0;
+    const seamOverlap = (part, joint, sign) => {
+      for (let o = 0; o <= r; o++) if (alpha(part, joint.x + sign * o, joint.y) > 0 && alpha(T, joint.x + sign * o, joint.y) > 0) return true;
+      return false;
+    };
+    const overlap = seamOverlap(L, SL, -1) && seamOverlap(R, SR, 1);
     const render = () => { const ctx = mk().getContext("2d"); body.draw(ctx, 0, 0, 1); return ctx.getImageData(0, 0, cfg.SRC_W, cfg.SRC_H).data; };
     const rest = render();
     body.p.HL.y -= 150;
@@ -317,4 +327,43 @@ test("one-piece garment has independent round shoulder cuts", async ({ page }) =
   });
   expect(result).toEqual({ left: true, right: true, round: true, center: true, overlap: true,
     leftMoves: true, rightMoves: true, detached: true, sleeveless: true });
+});
+
+// A character drawn with another character's art gets its drawFilter tint
+// baked into cached copies of the parts. It must look like the old live
+// ctx.filter, and drawing it must not set a filter on the screen canvas.
+test("ragdoll tint is baked in and matches a live filter", async ({ page }) => {
+  await openGame(page);
+  const result = await page.evaluate(() => {
+    const cfg = window.RAGDOLL_CONFIG, body = new window.PetRagdoll.Ragdoll();
+    const mk = () => { const c = document.createElement("canvas"); c.width = cfg.SRC_W; c.height = cfg.SRC_H; return c; };
+    const imgs = {};
+    const colors = ["#e0a070", "#70a0e0", "#a0e070", "#e070a0", "#c0c040", "#40c0c0"];
+    ["body", "head", "arm_L", "arm_R", "leg_L", "leg_R"].forEach((name, n) => {
+      const c = mk(), x = c.getContext("2d");
+      x.fillStyle = colors[n]; x.fillRect(250 + n * 30, 150 + n * 120, 250, 300);
+      imgs[name] = c;
+    });
+    body.layout(1);
+    body.buildArt(imgs, null, 1);
+    const tint = "hue-rotate(140deg) saturate(1.2)";
+    const render = live => {
+      const ctx = mk().getContext("2d", { willReadFrequently: true });
+      if (live) { ctx.filter = tint; body.draw(ctx, 0, 0, 1); }
+      else body.draw(ctx, 0, 0, 1, tint);
+      return { d: ctx.getImageData(0, 0, cfg.SRC_W, cfg.SRC_H).data, filter: ctx.filter };
+    };
+    const a = render(true), b = render(false);
+    let worst = 0, opaque = 0;
+    for (let i = 0; i < a.d.length; i++) {
+      worst = Math.max(worst, Math.abs(a.d[i] - b.d[i]));
+      if (i % 4 === 3 && b.d[i]) opaque++;
+    }
+    const before = body.tinted(body.parts[0].canvas, tint);
+    return { worst, drawn: opaque > 1000, filter: b.filter, cached: body.tinted(body.parts[0].canvas, tint) === before };
+  });
+  expect(result.drawn).toBe(true);
+  expect(result.filter).toBe("none");
+  expect(result.cached).toBe(true);
+  expect(result.worst).toBeLessThanOrEqual(3);   // rounding only
 });

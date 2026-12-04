@@ -229,7 +229,9 @@ function lock(opts) {
     console.error(`engine/ changed but engine/VERSION is still ${version}. Bump it first.`); return 1;
   }
   const repo = (old && old.source && old.source.repo) || opts.repo || remoteRepo(dir);
-  writeLock(dir, { canonical: true, version, hash, source: { repo } });
+  // Keep the templates the compat check tests (engine_check.yml reads them).
+  const consumers = old && Array.isArray(old.consumers) ? old.consumers : undefined;
+  writeLock(dir, { canonical: true, version, hash, source: { repo }, ...(consumers ? { consumers } : {}) });
   console.log(`engine.lock: ${version} ${hash}`);
   return 0;
 }
