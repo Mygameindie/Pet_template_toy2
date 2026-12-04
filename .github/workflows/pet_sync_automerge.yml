@@ -1,0 +1,78 @@
+# Pet sync auto-merge — hub templates only (Pet_template_toy, Pet_template_toy2).
+#
+# When the Engine check of a pull request from a pet-sync/... branch passes,
+# tools/pet_sync_automerge.sh merges it (squash, Pet-Sync trailers kept) if it
+# is labelled pet-sync, changes only shared files, every check is green, it is
+# not paused, and its engine is newer than the default branch (a stale
+# upstream PR is refreshed instead). The merge uses ENGINE_SYNC_TOKEN, so it
+# starts "Release engine to games" (flow A). PRs labelled pet-sync-conflict,
+# pet-sync-review or pet-sync-hold are left to a person. Repository settings
+# (auto-merge, branch protection) are not needed. See docs/PET_SYNC.md.
+name: Pet sync auto-merge
+
+on:
+  workflow_run:
+    workflows: ["Engine check"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "PR branch (pet-sync/...)"
+        required: true
+      dry_run:
+        description: "Dry run: report only"
+        type: boolean
+        default: true
+
+concurrency:
+  group: pet-sync-merge
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  merge:
+    name: Merge a green pet-sync PR
+    if: >-
+      (github.repository == 'Mygameindie/Pet_template_toy' || github.repository == 'Mygameindie/Pet_template_toy2')
+      && (github.event_name == 'workflow_dispatch'
+          || (github.event.workflow_run.event == 'pull_request'
+              && github.event.workflow_run.conclusion == 'success'
+              && startsWith(github.event.workflow_run.head_branch, 'pet-sync/')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Pet sync tools (Pet_template_toy, default branch)
+        uses: actions/checkout@v4
+        with:
+          repository: Mygameindie/Pet_template_toy
+          path: pet-sync-hub
+          sparse-checkout: |
+            tools
+            pet-sync
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Head of the branch (manual run)
+        id: head
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ inputs.branch }}
+        run: echo "sha=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${BRANCH}" --jq .sha)" >> "$GITHUB_OUTPUT"
+      - name: Merge if eligible
+        env:
+          SYNC_TOKEN: ${{ secrets.ENGINE_SYNC_TOKEN }}
+          PET_SYNC_PAUSED: ${{ vars.PET_SYNC_PAUSED }}
+          DRY_RUN: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run != false) && '1' || '0' }}
+          BRANCH: ${{ inputs.branch || github.event.workflow_run.head_branch }}
+          SHA: ${{ steps.head.outputs.sha || github.event.workflow_run.head_sha }}
+          READ_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "${SYNC_TOKEN}" ]; then
+            echo "::warning title=Pet sync merge::ENGINE_SYNC_TOKEN is not set: nothing can be merged"
+            export SYNC_TOKEN="${READ_TOKEN}" DRY_RUN=1
+          fi
+          bash pet-sync-hub/tools/pet_sync_automerge.sh "${GITHUB_REPOSITORY}" "${BRANCH}" "${SHA}"

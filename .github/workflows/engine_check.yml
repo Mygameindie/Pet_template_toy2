@@ -9,8 +9,12 @@
 #           the canonical template during a coordinated update (warning only).
 #  smoke  - file-server path checks + browser smoke tests of this template.
 # No job here keeps checkout credentials (persist-credentials: false).
+#  tools  - unit tests of the pet sync rules, registry validation and the
+#           release tools' own tests (throw-away local repos, no network).
 #  compat - canonical template only: the candidate engine is copied into each
-#           template listed in engine.lock "consumers" (its branch with the
+#           repo of pet-sync/registry.json (every connected template and game;
+#           engine.lock "consumers" when there is no registry), the game's pet
+#           count is checked against the registry (its branch with the
 #           same name when it has one, so a coordinated update is tested
 #           together; else its default branch) and their smoke tests run.
 # The file is identical in every template.
@@ -18,6 +22,8 @@ name: Engine check
 
 on:
   push:
+    branches-ignore:
+      - pet-sync-status
   pull_request:
   workflow_call:
     inputs:
@@ -59,7 +65,14 @@ jobs:
             console.log(`canonical=${!!l.canonical}`);
             console.log(`repo=${s.repo || ""}`);
             console.log(`commit=${s.commit || ""}`);
-            console.log(`consumers=${JSON.stringify(l.consumers || [])}`);
+            let consumers = l.consumers || [];
+            const reg = "pet-sync/registry.json";
+            if (l.canonical && require("fs").existsSync(reg)) {
+              const r = JSON.parse(require("fs").readFileSync(reg, "utf8"));
+              const me = (s.repo || "").toLowerCase();
+              consumers = r.repos.map(x => x.name).filter(n => n.toLowerCase() !== me);
+            }
+            console.log(`consumers=${JSON.stringify(consumers)}`);
           ' >> "$GITHUB_OUTPUT"
       - name: Check out the pinned engine source
         if: steps.pin.outputs.canonical == 'false'
@@ -106,6 +119,48 @@ jobs:
           name: smoke-traces
           path: test-results/
           retention-days: 7
+
+  tools:
+    name: Pet sync + release tool tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the tool tests export older commits as fixtures
+          persist-credentials: false
+      - name: Pet sync registry branch (Pet_template_toy's same-named branch in a coordinated update, else its default branch)
+        id: regref
+        if: hashFiles('pet-sync/registry.json') == ''
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          if git ls-remote --exit-code --heads https://github.com/Mygameindie/Pet_template_toy.git "${BRANCH}" >/dev/null 2>&1; then
+            echo "ref=${BRANCH}" >> "$GITHUB_OUTPUT"
+          else echo "ref=" >> "$GITHUB_OUTPUT"; fi
+      - name: Pet sync registry (Pet_template_toy, branch above, when not in this repo)
+        if: hashFiles('pet-sync/registry.json') == ''
+        uses: actions/checkout@v4
+        with:
+          repository: Mygameindie/Pet_template_toy
+          ref: ${{ steps.regref.outputs.ref }}
+          path: .pet-sync-hub
+          sparse-checkout: pet-sync
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Registry and manifest
+        run: |
+          if [ ! -f pet-sync/registry.json ]; then
+            echo "PET_SYNC_REGISTRY=${GITHUB_WORKSPACE}/.pet-sync-hub/pet-sync/registry.json" >> "$GITHUB_ENV"
+            echo "PET_SYNC_MANIFEST=${GITHUB_WORKSPACE}/.pet-sync-hub/pet-sync/manifest.json" >> "$GITHUB_ENV"
+            export PET_SYNC_REGISTRY="${GITHUB_WORKSPACE}/.pet-sync-hub/pet-sync/registry.json" PET_SYNC_MANIFEST="${GITHUB_WORKSPACE}/.pet-sync-hub/pet-sync/manifest.json"
+          fi
+          node tools/petsync.mjs validate
+      - name: Pet sync rules (unit tests)
+        run: node --test tests/petsync.test.mjs
+      - name: Release + pet sync tool tests (local throw-away repos, no browser)
+        run: RUN_TESTS=0 bash tools/test_release_tools.sh
 
   compat:
     name: Engine on ${{ matrix.consumer }}
@@ -158,6 +213,13 @@ jobs:
             echo "|---|---|"
             echo "| ${pinned:-unversioned} | ${candidate} |"
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Only shared files change, pet count as registered
+        if: hashFiles('template/pet-sync/registry.json') != ''
+        env:
+          CONSUMER: ${{ matrix.consumer }}
+        run: |
+          git -C consumer -c core.quotePath=false status --porcelain=v1 -uall --no-renames | cut -c4-             | node template/tools/petsync.mjs guard --repo "${CONSUMER}" --stdin
+          node template/tools/petsync.mjs pet-count --dir consumer --repo "${CONSUMER}"
       - name: Consumer smoke tests with the candidate engine
         working-directory: template
         run: |

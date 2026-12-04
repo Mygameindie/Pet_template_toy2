@@ -25,6 +25,13 @@
 #   resultVersion     engine the game has after this run (= oldVersion unless
 #                     the push succeeded, or it was already up to date)
 #   phase             prepare | test | publish (where it stopped)
+# Pet sync (docs/PET_SYNC.md): prepare refuses to replace a NEWER engine with an
+# older one and copies the group's L2 files; test first validates the game
+# (only L1/L2/README.md changed, game_config.js pet count = registry petCount),
+# then runs the smoke tests; publish commits with the trailers
+# Pet-Sync-Id / Pet-Sync-Origin so the upstream workflow never loops back.
+# Registry: $PET_SYNC_REGISTRY / $PET_SYNC_MANIFEST, else pet-sync/ of this
+# template. PET_SYNC_REQUIRE_REGISTRY=1 fails when there is none (CI).
 # Exit code 0 = ok (updated / up to date / dry run), 1 = failed.
 # Run from the template's folder (needs `npm ci` for the test phase).
 # ===========================================================
@@ -47,6 +54,10 @@ DIR="$WORK/game_$SAFE"
 STATE="$WORK/state_$SAFE.json"
 
 log() { echo "[$REPO] $*"; }
+PETSYNC="node $TEMPLATE/tools/petsync.mjs"
+have_registry() {
+  if [ -n "${PET_SYNC_REGISTRY:-}" ]; then [ -f "${PET_SYNC_REGISTRY}" ]; else [ -f "$TEMPLATE/pet-sync/registry.json" ]; fi
+}
 ann() { if [ -n "${GITHUB_ACTIONS:-}" ]; then echo "::$1 title=$REPO::$2"; else echo "$1: $2"; fi; }
 
 # --- state (plain JSON, no secrets) -------------------------------------------
@@ -119,15 +130,48 @@ do_prepare() {
   elif [ -d "$DIR/engine" ]; then old="unversioned ($(node "$TEMPLATE/tools/engine.mjs" hash --dir "$DIR" | cut -c8-19))"
   fi
   st_set oldVersion "$old" resultVersion "$old"
+  # never overwrite a newer engine with an older one
+  if [[ "$old" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] && [ "$($PETSYNC cmp "$old" "$cand" 2>/dev/null)" = "1" ]; then
+    fail "the game has engine $old, newer than the candidate $cand; refusing to downgrade"
+  fi
   if ! "$TEMPLATE/sync_engine.sh" "$DIR" >"$WORK/sync_$SAFE.log" 2>&1; then
     cat "$WORK/sync_$SAFE.log"; fail "copying engine/ failed"
   fi
+  # L2: files shared by the game's group, copied from this template (the group master)
+  if have_registry; then
+    local g f
+    while IFS= read -r g; do
+      [ -n "$g" ] || continue
+      while IFS= read -r f; do
+        [ -n "$f" ] && mkdir -p "$DIR/$(dirname "$f")" && cp "$TEMPLATE/$f" "$DIR/$f"
+      done < <(git -C "$TEMPLATE" ls-files -- ":(glob)$g")
+    done < <($PETSYNC l2-paths --repo "$REPO")
+  fi
   write_result prepared ""
+}
+
+# Pet sync validation of the prepared game (before any test or publish).
+validate_target() {
+  if ! have_registry; then
+    [ "${PET_SYNC_REQUIRE_REGISTRY:-0}" = "1" ] && fail "pet-sync registry not found (set PET_SYNC_REGISTRY)"
+    log "no pet-sync registry: path and pet-count validation skipped"; return 0
+  fi
+  local out
+  if ! out="$(git -C "$DIR" -c core.quotePath=false status --porcelain=v1 -uall --no-renames | cut -c4- \
+        | $PETSYNC guard --repo "$REPO" --stdin 2>&1)"; then
+    echo "$out"; st_set tests "❌ validation (protected files)"; fail "validation: the sync would change protected files; game NOT updated"
+  fi
+  log "validation: $out"
+  if ! out="$($PETSYNC pet-count --dir "$DIR" --repo "$REPO" 2>&1)"; then
+    echo "$out"; st_set tests "❌ validation (pet count)"; fail "validation: pet count does not match the registry; game NOT updated"
+  fi
+  log "validation: $out"
 }
 
 do_test() {
   PHASE_NOW=test
   [ -f "$STATE" ] && [ -d "$DIR" ] || fail "nothing prepared for this game"
+  validate_target
   if [ "${RUN_TESTS:-1}" != "1" ]; then st_set tests "skipped (RUN_TESTS=0)"; write_result tested ""; return; fi
   log "running smoke tests with engine $(st_get candidateVersion)"
   local game_path="$DIR"   # node on Windows (Git Bash) needs C:/... not /c/...
@@ -150,15 +194,26 @@ do_publish() {
   assert_no_saved_credentials
   cd "$DIR" || fail "game folder missing"
   git add -A engine sync_engine.sh README.md
+  # L2 files copied in prepare (validated in the test phase)
+  if have_registry; then
+    local g
+    while IFS= read -r g; do [ -n "$g" ] && { git add -A -- ":(glob)$g" 2>/dev/null || true; }; done < <($PETSYNC l2-paths --repo "$REPO")
+  fi
   if git diff --cached --quiet; then
     st_set resultVersion "$(st_get candidateVersion)"; write_result up-to-date ""; return
   fi
   if [ "${DRY_RUN:-0}" = "1" ]; then
     write_result dry-run "would change $(git diff --cached --name-only | wc -l | tr -d ' ') file(s); still on $(st_get oldVersion)"; return
   fi
-  local src_sha; src_sha="$(git -C "$TEMPLATE" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+  local src_sha src_full sync_id origin
+  src_sha="$(git -C "$TEMPLATE" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+  src_full="$(git -C "$TEMPLATE" rev-parse HEAD 2>/dev/null || echo unknown)"
+  # trailers: the upstream workflow skips commits that carry them (no loops)
+  sync_id="${PET_SYNC_ID:-down-$(st_get candidateVersion)-$src_sha-${GITHUB_RUN_ID:-local}}"
+  origin="${PET_SYNC_ORIGIN:-${GITHUB_REPOSITORY:-$(basename "$TEMPLATE")}@$src_full}"
   git -c user.name="${GIT_AUTHOR_NAME:-engine-sync-bot}" -c user.email="${GIT_AUTHOR_EMAIL:-engine-sync-bot@users.noreply.github.com}" \
-    commit --quiet -m "Engine $(st_get candidateVersion) from ${GITHUB_REPOSITORY:-$(basename "$TEMPLATE")}@$src_sha" || fail "commit failed"
+    commit --quiet -m "Engine $(st_get candidateVersion) from ${GITHUB_REPOSITORY:-$(basename "$TEMPLATE")}@$src_sha" \
+    -m "$($PETSYNC trailers --id "$sync_id" --origin "$origin")" || fail "commit failed"
   if ! git_auth push --quiet origin HEAD 2>"$WORK/push_$SAFE.err"; then
     fail "push failed (branch protection, or the token cannot write); game still on $(st_get oldVersion)"
   fi

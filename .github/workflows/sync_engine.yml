@@ -1,30 +1,44 @@
-# Releases this template's engine.
+# Releases this template's engine (pet sync flow A, see docs/PET_SYNC.md).
 #
-# A PUSH to the default branch (e.g. merging a pull request) never writes to a
-# game. It only runs the gate and, in the canonical template, publishes the
-# release tag engine-v<version>.
+# A PUSH to the default branch that brings a NEW engine version (engine.lock
+# version changed, e.g. a merged pet-sync PR) releases it automatically:
+#   gate -> tag (canonical) -> pin PR in each consumer template (canonical;
+#   merged by pet_sync_automerge.yml when its checks pass, which releases it to
+#   that template's games) -> one job per game of THIS template: prepare ->
+#   validate + smoke tests -> publish.
+# Any other push only runs the gate (and publishes the release tag in the
+# canonical template); it never writes to a game.
 #
-# Games are written ONLY by a manual run: Actions tab -> "Release engine to
-# games" -> Run workflow. "Dry run" is ticked by default: every game is cloned,
-# gets the new engine in a throw-away copy and is smoke-tested, nothing is
-# pushed. Untick it to publish.
+# Manual run: Actions tab -> "Release engine to games" -> Run workflow. "Dry
+# run" is ticked by default: every game is cloned, gets the new engine in a
+# throw-away copy, is validated and smoke-tested, nothing is pushed. Untick it
+# to publish. A dry run may also be started on a work branch (to test it).
 #
 #  gate   - Engine check (drift + smoke tests + compat), release rules on.
 #  tag    - canonical template only (push, or a manual run with dry run off):
 #           creates the release tag engine-v<version> if it is new.
-#  plan   - the games in sync_targets.txt.
-#  game   - manual runs only, one job PER GAME: prepare (clone + copy engine,
-#           credentialed) -> smoke tests (NO credentials) -> publish (push,
-#           credentialed; skipped work in a dry run). One game failing does not
-#           stop the others.
+#  plan   - the games: sync_targets.txt, which must match pet-sync/registry.json
+#           (fails on a mismatch); paused games are left out. Decides whether
+#           this push is a release (new engine version, sync not paused).
+#  pin    - canonical template, release pushes: PR in each consumer template
+#           (engine.lock "consumers") pinning the new tag.
+#  game   - release pushes and manual runs, one job PER GAME: prepare (clone +
+#           copy engine, credentialed) -> validate (only shared files change,
+#           pet count = registry) + smoke tests (NO credentials) -> publish
+#           (push with Pet-Sync trailers, credentialed; skipped in a dry run).
+#           One game failing does not stop the others.
 #  report - stages + one row per game: engine before, candidate, engine after
 #           this run, tests, result. Fails the run if a stage or a game failed
 #           (a partial release shows as a failed run).
 #
+# Pause: Actions variable PET_SYNC_PAUSED=true, or the paused flags in
+# pet-sync/registry.json (ecosystem, group, repo).
+#
 # Needs the secret ENGINE_SYNC_TOKEN to publish: a fine-grained GitHub token
-# with Contents: Read and write on every game repo in sync_targets.txt. A dry
-# run works without it for public games. The token is passed to single git
-# commands as a header (never in a URL, git config, or the tested folder).
+# with Contents + Pull requests + Workflows: Read and write on the connected
+# repos. A dry run works without it for public games. The token is passed to
+# single git commands as a header (never in a URL, git config, or the tested
+# folder).
 name: Release engine to games
 
 on:
@@ -35,6 +49,7 @@ on:
       - "sync_engine.sh"
       - "README.md"
       - "sync_targets.txt"
+      - "pet-sync/**"
       - "tools/**"
       - "tests/**"
       - "package.json"
@@ -56,19 +71,94 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  THIS_TEMPLATE: Mygameindie/Pet_template_toy2
+
 jobs:
   gate:
     # Only the template itself (not a game made from it with "Use this
-    # template"), and only its default branch; work branches don't release.
-    if: github.repository == 'Mygameindie/Pet_template_toy2' && github.ref_name == github.event.repository.default_branch
+    # template"), and only its default branch (or a manual dry run).
+    if: >-
+      github.repository == 'Mygameindie/Pet_template_toy2'
+      && (github.ref_name == github.event.repository.default_branch
+          || (github.event_name == 'workflow_dispatch' && inputs.dry_run != false))
     uses: ./.github/workflows/engine_check.yml
     with:
       require_release: true
 
+  plan:
+    if: >-
+      github.repository == 'Mygameindie/Pet_template_toy2'
+      && (github.ref_name == github.event.repository.default_branch
+          || (github.event_name == 'workflow_dispatch' && inputs.dry_run != false))
+    runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.t.outputs.targets }}
+      paused: ${{ steps.t.outputs.paused }}
+      release: ${{ steps.r.outputs.release }}
+      consumers: ${{ steps.r.outputs.consumers }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the engine.lock of the previous push
+          persist-credentials: false
+      - name: Pet sync registry branch (Pet_template_toy's same-named branch in a coordinated update, else its default branch)
+        id: regref
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          if git ls-remote --exit-code --heads https://github.com/Mygameindie/Pet_template_toy.git "${BRANCH}" >/dev/null 2>&1; then
+            echo "ref=${BRANCH}" >> "$GITHUB_OUTPUT"
+          else echo "ref=" >> "$GITHUB_OUTPUT"; fi
+      - name: Pet sync registry (Pet_template_toy, branch above)
+        uses: actions/checkout@v4
+        with:
+          repository: Mygameindie/Pet_template_toy
+          ref: ${{ steps.regref.outputs.ref }}
+          path: .pet-sync-hub
+          sparse-checkout: pet-sync
+          persist-credentials: false
+      - name: Games (sync_targets.txt checked against the registry)
+        id: t
+        env:
+          PET_SYNC_PAUSED: ${{ vars.PET_SYNC_PAUSED }}
+        run: |
+          reg=.pet-sync-hub/pet-sync; [ -f pet-sync/registry.json ] && reg=pet-sync
+          export PET_SYNC_REGISTRY="$reg/registry.json" PET_SYNC_MANIFEST="$reg/manifest.json"
+          node tools/petsync.mjs validate
+          targets="$(node tools/engine.mjs targets --repo "${THIS_TEMPLATE}")"
+          paused="$(node tools/petsync.mjs paused-targets --repo "${THIS_TEMPLATE}")"
+          [ "${PET_SYNC_PAUSED}" = "true" ] && paused="$(node tools/engine.mjs targets)"
+          echo "targets=${targets}" >> "$GITHUB_OUTPUT"
+          echo "paused=${paused}" >> "$GITHUB_OUTPUT"
+          [ "${paused}" != "[]" ] && echo "::notice title=Pet sync::paused, not released: ${paused}"
+          echo "games: ${targets}"
+      - name: Is this push a release?
+        id: r
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          PET_SYNC_PAUSED: ${{ vars.PET_SYNC_PAUSED }}
+        run: |
+          now="$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("engine.lock","utf8")).version)')"
+          consumers="$(node -e 'const l=JSON.parse(require("fs").readFileSync("engine.lock","utf8"));process.stdout.write(JSON.stringify(l.canonical?(l.consumers||[]):[]))')"
+          release=false
+          if [ "${EVENT}" = "push" ] && [ -n "${BEFORE}" ] && ! [[ "${BEFORE}" =~ ^0+$ ]]; then
+            before="$(git show "${BEFORE}:engine.lock" 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(JSON.parse(s).version)}catch{}})')"
+            if [ "${before}" != "${now}" ]; then
+              if [ "${PET_SYNC_PAUSED}" = "true" ]; then echo "::notice title=Pet sync::engine ${before} -> ${now}, but sync is paused (PET_SYNC_PAUSED)"
+              else release=true; fi
+            fi
+            echo "engine.lock ${before:-none} -> ${now}"
+          fi
+          echo "release=${release}" >> "$GITHUB_OUTPUT"
+          echo "consumers=${consumers}" >> "$GITHUB_OUTPUT"
+          echo "release=${release} (engine ${now})"
+
   tag:
     name: Release tag engine-v${{ needs.gate.outputs.version }}
     needs: gate
-    if: needs.gate.outputs.canonical == 'true' && (github.event_name == 'push' || inputs.dry_run == false)
+    if: needs.gate.outputs.canonical == 'true' && github.ref_name == github.event.repository.default_branch && (github.event_name == 'push' || inputs.dry_run == false)
     runs-on: ubuntu-latest
     permissions:
       contents: write   # this job only pushes a tag; it runs no game code
@@ -88,24 +178,39 @@ jobs:
             echo "### Released ${TAG} at ${GITHUB_SHA::12}" >> "$GITHUB_STEP_SUMMARY"
           fi
 
-  plan:
-    if: github.repository == 'Mygameindie/Pet_template_toy2' && github.ref_name == github.event.repository.default_branch
+  pin:
+    name: Pin engine-v${{ needs.gate.outputs.version }} in ${{ matrix.consumer }}
+    needs: [gate, plan, tag]
+    if: needs.plan.outputs.release == 'true' && needs.tag.result == 'success' && needs.plan.outputs.consumers != '[]'
     runs-on: ubuntu-latest
-    outputs:
-      targets: ${{ steps.t.outputs.targets }}
+    strategy:
+      fail-fast: false
+      matrix:
+        consumer: ${{ fromJSON(needs.plan.outputs.consumers) }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - id: t
-        run: echo "targets=$(node tools/engine.mjs targets)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Open the pin PR (merged automatically when its checks pass)
+        env:
+          SYNC_TOKEN: ${{ secrets.ENGINE_SYNC_TOKEN }}
+          CANONICAL: ${{ github.repository }}
+          TAG: engine-v${{ needs.gate.outputs.version }}
+          CONSUMER: ${{ matrix.consumer }}
+        run: |
+          [ -n "${SYNC_TOKEN}" ] || echo "::warning title=Pet sync::ENGINE_SYNC_TOKEN missing: pin PR not opened (dry run)"
+          bash tools/pet_sync_pin.sh "${CONSUMER}" "${TAG}"
 
   game:
-    name: ${{ matrix.target }} ← engine ${{ needs.gate.outputs.version }}${{ inputs.dry_run != false && ' (dry run)' || '' }}
+    name: ${{ matrix.target }} ← engine ${{ needs.gate.outputs.version }}${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run != false) && ' (dry run)' || '' }}
     needs: [gate, plan, tag]
-    # manual runs only; tag is skipped in a non-canonical template / dry run
+    # release pushes and manual runs; tag is skipped in a non-canonical
+    # template / dry run
     if: >-
-      always() && github.event_name == 'workflow_dispatch'
+      always() && (github.event_name == 'workflow_dispatch' || needs.plan.outputs.release == 'true')
       && needs.gate.result == 'success' && needs.plan.result == 'success'
       && needs.plan.outputs.targets != '[]'
       && (needs.tag.result == 'success' || needs.tag.result == 'skipped')
@@ -116,7 +221,9 @@ jobs:
         target: ${{ fromJSON(needs.plan.outputs.targets) }}
     env:
       TARGET: ${{ matrix.target }}
-      DRY_RUN: ${{ inputs.dry_run != false && '1' || '0' }}
+      DRY_RUN: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run != false) && '1' || '0' }}
+      PET_SYNC_REQUIRE_REGISTRY: "1"
+      PET_SYNC_ORIGIN: ${{ github.repository }}@${{ github.sha }}
     steps:
       - name: Record a setup failure (replaced by the release steps)
         env:
@@ -133,6 +240,28 @@ jobs:
         with:
           path: template
           persist-credentials: false
+      - name: Pet sync registry branch (Pet_template_toy's same-named branch in a coordinated update, else its default branch)
+        id: regref
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          if git ls-remote --exit-code --heads https://github.com/Mygameindie/Pet_template_toy.git "${BRANCH}" >/dev/null 2>&1; then
+            echo "ref=${BRANCH}" >> "$GITHUB_OUTPUT"
+          else echo "ref=" >> "$GITHUB_OUTPUT"; fi
+      - name: Pet sync registry (Pet_template_toy, branch above)
+        uses: actions/checkout@v4
+        with:
+          repository: Mygameindie/Pet_template_toy
+          ref: ${{ steps.regref.outputs.ref }}
+          path: pet-sync-hub
+          sparse-checkout: pet-sync
+          persist-credentials: false
+      - name: Use the registry
+        run: |
+          reg="${GITHUB_WORKSPACE}/pet-sync-hub/pet-sync"
+          [ -f template/pet-sync/registry.json ] && reg="${GITHUB_WORKSPACE}/template/pet-sync"
+          echo "PET_SYNC_REGISTRY=${reg}/registry.json" >> "$GITHUB_ENV"
+          echo "PET_SYNC_MANIFEST=${reg}/manifest.json" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v4
         with:
           node-version: 20
@@ -147,15 +276,15 @@ jobs:
         working-directory: template
         env:
           SYNC_TOKEN: ${{ secrets.ENGINE_SYNC_TOKEN }}
-          REQUIRE_TOKEN: ${{ inputs.dry_run == false && '1' || '0' }}
+          REQUIRE_TOKEN: ${{ env.DRY_RUN == '0' && '1' || '0' }}
         run: tools/sync_target.sh prepare "${TARGET}" "https://github.com/${TARGET}.git" "${GAMES}"
-      - name: Smoke tests on ${{ matrix.target }} (no credentials)
+      - name: Validate + smoke tests on ${{ matrix.target }} (no credentials)
         working-directory: template
         run: tools/sync_target.sh test "${TARGET}" "${GAMES}"
-      - name: Publish${{ inputs.dry_run != false && ' (dry run, report only)' || '' }}
+      - name: Publish${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run != false) && ' (dry run, report only)' || '' }}
         working-directory: template
         env:
-          SYNC_TOKEN: ${{ inputs.dry_run == false && secrets.ENGINE_SYNC_TOKEN || '' }}
+          SYNC_TOKEN: ${{ (github.event_name == 'push' || inputs.dry_run == false) && secrets.ENGINE_SYNC_TOKEN || '' }}
         run: tools/sync_target.sh publish "${TARGET}" "${GAMES}"
       - name: Keep the result for the report
         if: always()
@@ -168,7 +297,7 @@ jobs:
 
   report:
     name: Release report
-    needs: [gate, tag, plan, game]
+    needs: [gate, tag, plan, pin, game]
     if: always() && needs.plan.result == 'success'
     runs-on: ubuntu-latest
     steps:
@@ -176,7 +305,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v4
-        continue-on-error: true   # none on a push run; missing games are reported below
+        continue-on-error: true   # none on a verify-only push; missing games are reported below
         with:
           pattern: sync-result-*
           path: sync-results
@@ -187,7 +316,8 @@ jobs:
           GATE: ${{ needs.gate.result }}
           TAG: ${{ needs.tag.result }}
           PLAN: ${{ needs.plan.result }}
-          PUBLISH: ${{ github.event_name == 'workflow_dispatch' && 'yes' || 'no' }}
+          PIN: ${{ needs.pin.result }}
+          PUBLISH: ${{ (github.event_name == 'workflow_dispatch' || needs.plan.outputs.release == 'true') && 'yes' || 'no' }}
         run: |
           node tools/sync_report.mjs sync-results "${TARGETS}" \
-            --stage "gate=${GATE}" --stage "tag=${TAG}" --stage "plan=${PLAN}" --publish "${PUBLISH}"
+            --stage "gate=${GATE}" --stage "tag=${TAG}" --stage "plan=${PLAN}" --stage "pin=${PIN}" --publish "${PUBLISH}"
