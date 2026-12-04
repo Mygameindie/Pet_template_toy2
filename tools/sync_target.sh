@@ -50,6 +50,7 @@ esac
 SAFE="${REPO//\//_}"
 mkdir -p "$WORK" "$RESULT_DIR"
 WORK="$(cd "$WORK" && pwd)"
+RESULT_DIR="$(cd "$RESULT_DIR" && pwd)"   # publish runs inside the game folder
 DIR="$WORK/game_$SAFE"
 STATE="$WORK/state_$SAFE.json"
 
