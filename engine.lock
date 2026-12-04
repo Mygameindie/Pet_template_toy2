@@ -4,7 +4,7 @@
   "hash": "sha256:b5aad08e682085ec997c85d156e1752f1c58229b3c58c6f60d2bde6163a91c9b",
   "source": {
     "repo": "Mygameindie/Pet_template_toy",
-    "ref": "perf/engine-1.1.2",
-    "commit": "4588e8ef4721300a96a12b80afbf2ced41fe8e63"
+    "ref": "engine-v1.1.2",
+    "commit": "13cba54a0c531067198c5dd5edc71b27d35e3021"
   }
 }
