@@ -173,6 +173,7 @@
 
   const cats = cfg.categories.map(c => ({
     key: c.key, label: c.label || c.key, z: Number(c.z) || 100, behind: !!c.behind, hangs: !!c.hangs, suit: !!c.suit, blows: c.blows,
+    onePieceSleeves: c.onePieceSleeves,
   }));
 
   // Every pet shares the same dress-up system. Pet count comes from
@@ -206,7 +207,14 @@
             blows: it.blows === undefined ? c.blows : it.blows,
             whole: !!it.whole,
             cuffs: !!it.cuffs,
-            onePieceSleeves: it.onePieceSleeves === undefined ? (c.key === "top" || c.key === "dress") : !!it.onePieceSleeves,
+            // One picture with the bodice and both sleeves, skinned to the torso
+            // and arms (see clothing_template/README.md). On by default for tops
+            // and dresses (or a category with onePieceSleeves: true); an item's
+            // own onePieceSleeves wins. Older cuffs: true items keep their
+            // stuck-on cuffs unless they ask for this explicitly.
+            onePieceSleeves: it.onePieceSleeves === undefined
+              ? (c.onePieceSleeves === undefined ? (c.key === "top" || c.key === "dress") : !!c.onePieceSleeves) && !it.cuffs
+              : !!it.onePieceSleeves,
             sleeveCutY: it.sleeveCutY,
             category: c.key,
             suit: it.suit === undefined ? !!c.suit : !!it.suit,
@@ -1290,20 +1298,78 @@
   // layer (optional): "over" / "under" / "armL" / "armR" draws that extra layer.
   // With neither, every layer of each item is drawn (under, main, over, sleeves)
   // so a plain sprite looks the same as the ragdoll built from it.
-  // New tops/dresses use a single continuous upper mesh. Older sidecar
-  // sleeves, deliberately fixed cuffs and whole/suit items retain their route.
+  // New tops/dresses (onePieceSleeves) are one continuous mesh skinned to the
+  // torso and both arms, and never lock the arms. Garments with their own
+  // _arm_L/_arm_R sleeve pictures and whole/suit items keep their route.
   function usesSleeveMesh(it) {
     const loaded = im => im && !im._failed && im.complete && im.naturalWidth > 0;
-    return it.onePieceSleeves && !it.cuffs && !it.whole && !it.suit &&
+    return !!it && !!it.onePieceSleeves && !it.whole && !it.suit &&
       !loaded(it.armL) && !loaded(it.armR);
   }
-  // Keep the dress skirt on the existing cloth solver. The artist can move
-  // this dividing line to the waist of a particular dress in source pixels.
-  function meshCut(it) {
-    if (it.category !== "dress" && !it.hangs && !it.blows) return 1134;
-    const y = it.sleeveCutY ?? (typeof it.blows === "number" ? it.blows : 866);
-    return Number.isFinite(y) ? Math.max(606, Math.min(1134, y)) : 866;
+  window.outfitUsesSleeveMesh = usesSleeveMesh;
+
+  // The skeleton's canvas (851 x 1134) and joints, for the cut below.
+  const RIG = () => window.RAGDOLL_CONFIG || { SRC_H: 1134, particles: {}, parts: [] };
+  // The waist of a hanging garment as drawn, in canvas px: below the chest,
+  // the bottom of its narrowest band, just before the skirt widens. null
+  // when the picture can't be read (file://) or has no such band.
+  const waistCache = new WeakMap();
+  function artWaist(im) {
+    if (!im || im._failed || !im.complete || !im.naturalWidth) return null;
+    if (waistCache.has(im)) return waistCache.get(im);
+    let found = null;
+    try {
+      const R = RIG(), H = R.SRC_H || 1134, W = R.SRC_W || 851, S = 0.5;
+      const w = Math.round(W * S), h = Math.round(H * S);
+      const c = document.createElement("canvas"); c.width = w; c.height = h;
+      const x = c.getContext("2d", { willReadFrequently: true });
+      x.drawImage(im, 0, 0, w, h);
+      const d = x.getImageData(0, 0, w, h).data;
+      const P = R.particles || {};
+      const chest = (R.parts || []).filter(p => p.offset && p.region && p.region.t === "ellipse").map(p => p.region);
+      const from = chest.length ? Math.max(...chest.map(r => r.cy + 0.75 * r.ry)) : (P.N ? P.N.y + 110 : 718);
+      const hips = (R.parts || []).filter(p => p.drop && P[p.pivot]).map(p => P[p.pivot].y);
+      const to = (hips.length ? Math.max(...hips) : (P.P ? P.P.y : 866)) + 40;
+      const rows = [];
+      for (let y = Math.round(from * S); y <= Math.min(h - 1, Math.round(to * S)); y++) {
+        let l = -1, r = -1;
+        for (let i = 0; i < w; i++) if (d[(y * w + i) * 4 + 3] > 40) { if (l < 0) l = i; r = i; }
+        rows.push(l < 0 ? null : (r - l) / S);
+      }
+      const widths = rows.filter(v => v !== null);
+      if (widths.length) {
+        const min = Math.min(...widths);
+        let k = rows.indexOf(min);
+        while (k + 1 < rows.length && rows[k + 1] !== null && rows[k + 1] <= min + 6) k++;
+        found = Math.round(from) + k / S;
+      }
+    } catch (e) { found = null; }
+    waistCache.set(im, found);
+    return found;
   }
+  // Where the mesh of a one-piece garment ends, in canvas px (0..SRC_H).
+  // A top is all mesh. A dress (or anything that hangs / blows) keeps its
+  // skirt on the cloth solver below this line: sleeveCutY (px of the
+  // garment's own picture) if given, else the waist found in the picture,
+  // else its numeric `blows`, else the skeleton's hip line.
+  function meshCut(it) {
+    const R = RIG(), H = R.SRC_H || 1134;
+    if (it.category !== "dress" && !it.hangs && !it.blows) return H;
+    const P = R.particles || {};
+    const hip = Math.max(...["HipL", "HipR"].map(n => (P[n] ? P[n].y : 866)));
+    const neck = P.N ? P.N.y : 606;
+    let y = null;
+    const own = Number(it.sleeveCutY);
+    if (it.sleeveCutY !== undefined && it.sleeveCutY !== null && Number.isFinite(own)) {
+      const nh = it.img && it.img.naturalHeight;
+      y = nh ? own * H / nh : own;
+    }
+    if (y === null) y = artWaist(it.img);
+    if (y === null && typeof it.blows === "number") y = it.blows;
+    if (y === null) y = hip;
+    return Math.max(neck, Math.min(H, y));
+  }
+  window.outfitMeshCut = meshCut;
   function drawLayers(ctx, x, y, w, h, petIndex, behind, only, layer) {
     if (window._modeName === "shower") return false;
     const p = typeof petIndex === "number" ? petIndex : activePet();
@@ -1323,11 +1389,14 @@
         return safeDraw(ctx, hex ? tintedImage(im, hex) : im, x, y, w, h);
       };
       const mesh = !catBehind && usesSleeveMesh(it);
+      const SH = RIG().SRC_H || 1134;
       if (layer === "meshUpper") {
         if (!behind && mesh) {
           ctx.save();
           ctx.beginPath();
-          ctx.rect(x, y, w, h * meshCut(it) / 1134);
+          // 2 px past the cut: the mesh is drawn over the skirt's top edge,
+          // so no seam opens at the waist.
+          ctx.rect(x, y, w, h * Math.min(SH, meshCut(it) + 2) / SH);
           ctx.clip();
           if (extra("img")) drew = true;
           if (extra("over")) drew = true;
@@ -1344,6 +1413,9 @@
           const swap = layer === "armL" ? "armR" : "armL";
           if (it[layer] && it[layer]._side && it[layer]._side !== want) requested = swap;
         }
+        // A one-piece garment's _over picture is part of its mesh already:
+        // drawn here too it would sit still while the mesh moves (two outlines).
+        if (mesh && requested === "over") return;
         if (!behind && !catBehind && extra(requested)) drew = true;
         return;
       }
@@ -1363,7 +1435,7 @@
         // Only the lower half of a mesh dress belongs to the skirt solver;
         // a shirt is entirely on the mesh. The normal sprite stays untouched.
         if (only && mesh) {
-          const cut = h * meshCut(it) / 1134;
+          const cut = h * meshCut(it) / SH;
           if (cut < h) {
             ctx.save();
             ctx.beginPath();

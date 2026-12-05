@@ -12,27 +12,60 @@
 
 ## One-piece shirts and dresses (moving sleeves)
 
-Draw the bodice and both sleeves together on the same transparent 851 × 1134 PNG.
-For Top and Dress, the engine automatically cuts rounded sleeve roots around
-the actual shoulder pivots. The sleeve turns with its own arm; a narrow
-overlap at the circular joint helps cover gaps. No separate sleeve files
-are required. The default shoulder radius is 32 source pixels with 4 pixels
-of overlap (tune `sleeveJoint` in `engine/ragdoll_config.js`; set it to
-`false` to restore the earlier continuous shoulder mesh). Detached sleeves
-do not cut the bodice, and sleeveless items keep their original silhouette. Existing `_arm_L` / `_arm_R` images still work; remove those
-only after replacing the main PNG with the complete garment. Keep the shoulder
-connection in the standing pose. The outer sleeve follows its own arm.
+Draw the bodice and both sleeves together in **one** transparent 851 × 1134 PNG,
+exactly as they sit on the standing pet (`top1.png`, `dress1.png`). No
+`_arm_L` / `_arm_R` files are needed, and nothing is cut, cropped or resized:
+the canvas, artwork, outlines, colours and proportions stay as drawn.
 
-The skirt continues to use its existing physics. For a dress, the mesh ends at
-the numeric `blows` waist (or y = 866); set `sleeveCutY` to change that cut.
-Sleeves extending below this line need separate sleeve art or a custom cut
-that does not overlap the skirt. Use `onePieceSleeves: false` on an item
-to keep the old cutting method; `cuffs: true` still intentionally locks arms.
-No crop or resize is needed.
+The garment stays in one piece and bends like cloth (a skinned mesh):
+
+- the middle of the shirt and the neckline stay on the torso (and the chest
+  part moves with the chest's bounce);
+- each sleeve follows its own arm, so the arms move on their own while it is
+  worn (it never locks them, with or without `cuffs`);
+- the shoulders and armpits bend smoothly in between, so a raised arm stretches
+  the cloth under it instead of opening a gap or cutting a sleeve off.
+
+The engine works out which cloth goes with which arm from the picture itself,
+the body and arm pictures and the skeleton: cloth that wraps an arm past the
+shoulder is that arm's sleeve, cloth over the body is the torso's, and the rest
+blends along the fabric between them. So short sleeves, long sleeves, loose or
+detached sleeves (arm warmers), sleeveless tops and odd shapes (one sleeve, two
+different sleeves) all work without any setting. Keep the shoulder joined in
+the standing pose if the sleeve should stay joined to the bodice.
+
+```js
+// outfit_config.js
+top:   [{ id: "top1", onePieceSleeves: true }],            // the default for Top and Dress
+dress: [{ id: "dress1", onePieceSleeves: true, back: true, sleeveCutY: 820 }],
+```
+
+- **Dresses.** Only the top of a dress is on the mesh; its skirt keeps the
+  skirt physics (swinging, blowing up while falling, the troll blower's wind,
+  the `_back` picture), so arm movement never bends the skirt. The two meet at
+  the waist with a small overlap so no seam opens. The waist is found in the
+  picture (the bottom of the narrowest band below the chest, where the skirt
+  starts to widen); `sleeveCutY` sets it by hand, in pixels of the dress's own
+  picture. Sleeves that reach below the waist go with the skirt there: keep
+  them above it, or give them `_arm_L` / `_arm_R` pictures.
+- **Default and override.** On for every item in the Top and Dress categories.
+  `onePieceSleeves: false` on an item keeps the older way (cut along the arm
+  areas, see below); `onePieceSleeves: true` turns it on for an item in another
+  category, and `{ key: "jacket", ..., onePieceSleeves: true }` on a category
+  turns it on for all its items. An older item marked `cuffs: true` keeps its
+  stuck-on cuffs unless it also says `onePieceSleeves: true`.
+- **Separate sleeve pictures still work.** A garment with its own
+  `<name>_arm_L.png` / `_arm_R.png` uses those (and not the mesh).
+- **Tuning** (every game at once): `sleeveSkin` in `engine/ragdoll_config.js`
+  (`joint`: size of the shoulder's bend, `armpit`: least width of cloth that
+  bends under the arm). `sleeveSkin: false` cuts rigid round sleeve caps
+  instead (`sleeveJoint`), the method before engine 1.2.0.
 
 ## How it gets cut up (`clothing_guide.png`)
 
-Every pixel of a garment moves with the body part under it:
+One-piece tops and dresses (above) bend as one piece instead. Every other
+garment (and an item with `onePieceSleeves: false`) is cut up: every pixel
+moves with the body part under it:
 
 | Area on the canvas | Moves with | Use it for |
 |---|---|---|

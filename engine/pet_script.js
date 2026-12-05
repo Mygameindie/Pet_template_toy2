@@ -268,11 +268,13 @@
   // Only redone when the outfit or the art changes.
   function buildBody(pet, i) {
     // A garment with cuffs: true (outfit_config.js) has its sleeves stuck to the top,
-    // so the arms can't move away from them.
+    // so the arms can't move away from them. A one-piece garment (onePieceSleeves)
+    // bends with the arms instead, so it never locks them, cuffs or not.
+    const meshItem = window.outfitUsesSleeveMesh || (() => false);
     pet.body.armsLocked = Object.keys(window.selectedClothes[i] || {}).some(k => {
       const cat = (window.dressUpCatalog[i] || window.dressUpCatalog[0] || {})[k];
       const it = cat && cat.items && cat.items[window.selectedClothes[i][k]];
-      return !!(it && it.cuffs);
+      return !!(it && it.cuffs && !meshItem(it));
     });
     // suit: true (outfit_config.js): the garment covers the legs, so the bare ones are left out.
     const hideLegs = Object.keys(window.selectedClothes[i] || {}).some(k => {
@@ -914,6 +916,13 @@
   window.setPetToyState = function (index, on) {
     const pet = pets[index];
     if (pet) pet._toyActive = !!on;
+  };
+
+  // A character's ragdoll (or null), e.g. for tests and tools: read its
+  // joints (body.p), parts (body.parts) or whether its arms are locked.
+  window.getPetBody = function (index) {
+    const pet = pets[index];
+    return pet && pet.hasParts ? pet.body : null;
   };
 
   // === Pose broadcast ===

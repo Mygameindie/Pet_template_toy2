@@ -48,7 +48,8 @@ const DRESS1_SKIRT = {
 };
 
 //  RAGDOLL (ported from Computer-pet): each pixel of a garment moves with the
-//  body part under it (see clothing_template/README.md). Three flags change
+//  body part under it (see clothing_template/README.md); one-piece tops and
+//  dresses bend as one piece instead (onePieceSleeves). These flags change
 //  how a garment is cut up:
 //    hangs: true   hangs from the hips in one piece (skirts, dresses) while
 //                  the legs swing underneath, instead of splitting between them.
@@ -56,9 +57,20 @@ const DRESS1_SKIRT = {
 //                  the canvas height its skirt starts at (a dress: blows: 820).
 //    stiff: true   one solid piece over the chest (a crop top): stays whole on
 //                  the body, its sleeves still follow the arms.
+//    onePieceSleeves: true   one picture with the bodice and both sleeves that
+//                  bends as one piece: the middle stays on the torso, each
+//                  sleeve follows its own arm, the shoulders and armpits bend
+//                  in between, and the arms stay free. On by default for Top and
+//                  Dress; false keeps the older cut-up way. A dress keeps its
+//                  skirt physics below the waist (found in the picture, or
+//                  sleeveCutY: 820 in px of the picture). Examples:
+//                    { id: "top1", onePieceSleeves: true }
+//                    { id: "dress1", onePieceSleeves: true, back: true, sleeveCutY: 820 }
+//                  (see clothing_template/README.md)
 //    cuffs: true   its sleeve pictures are cuffs stuck to the top: drawn under
 //                  it and carried by the body, not turning with the arms,
-//                  so the arms are held still while it is worn.
+//                  so the arms are held still while it is worn (not for a
+//                  onePieceSleeves garment: that one never locks the arms).
 //    suit: true    its pictures cover the whole legs (a bodysuit with shoes): the pet's
 //                  bare legs are hidden under it instead of poking out beside it.
 //  Optional extra pictures per garment: <name>_over.png (over the chest, e.g.
