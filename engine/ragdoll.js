@@ -814,28 +814,234 @@
         return { wc };
       }, FINE_CELLS);
 
-      // Skin the continuous garment to both shoulders and the torso. The
-      // outer sleeve follows its arm rigidly; a short smooth transition
-      // around the shoulder/armpit keeps connected pixels from pulling apart.
       const smooth = t => { t = Math.max(0, Math.min(1, t)); return t * t * (3 - 2 * t); };
-      const sleeveMesh = (c, ox, oy) => meshOf(c, ox, oy, 'N', (ax, ay) => {
-        const wa = {};
-        const neckFade = smooth((ay - 575) / 31);
-        const lower = smooth((ay - 640) / 45);
-        for (const [id, sign] of [['arm_L', -1], ['arm_R', 1]]) {
-          const def = CFG.parts.find(p => p.id === id);
-          if (!def || !imgs[def.file]) continue;
-          const shoulder = CFG.particles[def.pivot];
-          const distance = sign * (ax - shoulder.x);
-          // Farther outward below the shoulder: keep the bodice sides
-          // stationary while the sleeves follow their own arms.
-          wa[id] = neckFade * smooth((distance - (5 + 25 * lower)) / 30);
+
+      // ---- One-piece shirts and dresses: skinning weights ------------------
+      // Every point of a one-piece garment (one PNG: bodice and both sleeves)
+      // gets a weight for each arm; the rest of 1 is the torso's. They are
+      // worked out once per outfit from the garment's own pixels, the body
+      // and arm pictures and the skeleton, so any shape works: short or long
+      // sleeves, sleeveless, one sleeve, loose or detached sleeves.
+      //  - "arm" seeds: garment over (or near) an arm, outside the body and
+      //    away from the shoulder joint. They follow that arm exactly.
+      //  - "torso" seeds: garment over the body, away from both shoulder
+      //    joints and at least SKIN.armpit from any arm seed (the neckline,
+      //    the bodice, the waist).
+      //  - everything else (the shoulder caps, the armpits, flaps of cloth)
+      //    is filled in smoothly between them, along the fabric only (a
+      //    harmonic fill over the garment's own pixels), so a sleeve that is
+      //    not connected to the bodice never pulls it along.
+      // Source px; tune in ragdoll_config.js (sleeveSkin).
+      const SKIN = Object.assign({ joint: 34, armpit: 24, reach: 30, step: 4, cell: 12 }, CFG.sleeveSkin || {});
+      const skinField = source => {
+        const S = Math.max(2, SKIN.step), SW = CFG.SRC_W, SH = CFG.SRC_H;
+        const gw = Math.ceil(SW / S), gh = Math.ceil(SH / S), n = gw * gh;
+        const raster = paint => {
+          const r = mkRead(gw, gh);
+          r.x.imageSmoothingQuality = 'high';
+          r.x.scale(gw / SW, gh / SH);
+          paint(r.x);
+          const d = r.x.getImageData(0, 0, gw, gh).data, m = new Uint8Array(n);
+          for (let i = 0; i < n; i++) m[i] = d[i * 4 + 3] > 8 ? 1 : 0;
+          return m;
+        };
+        // Chamfer distance (source px) to the nearest cell of a mask.
+        const distTo = m => {
+          const D = new Float32Array(n);
+          for (let i = 0; i < n; i++) D[i] = m[i] ? 0 : 1e9;
+          const pass = (y0, y1, dy, x0, x1, dx) => {
+            for (let y = y0; y !== y1; y += dy) {
+              for (let x = x0; x !== x1; x += dx) {
+                const i = y * gw + x;
+                if (!D[i]) continue;
+                let v = D[i];
+                const px = x - dx, py = y - dy;
+                if (px >= 0 && px < gw) v = Math.min(v, D[i - dx] + 3);
+                if (py >= 0 && py < gh) {
+                  v = Math.min(v, D[i - dy * gw] + 3);
+                  if (px >= 0 && px < gw) v = Math.min(v, D[i - dy * gw - dx] + 4);
+                  if (x + dx >= 0 && x + dx < gw) v = Math.min(v, D[i - dy * gw + dx] + 4);
+                }
+                D[i] = v;
+              }
+            }
+          };
+          pass(0, gh, 1, 0, gw, 1);
+          pass(gh - 1, -1, -1, gw - 1, -1, -1);
+          for (let i = 0; i < n; i++) D[i] *= S / 3;
+          return D;
+        };
+        const P = CFG.particles, neck = P.N;
+        const armDefs = ['arm_L', 'arm_R'].map(id => CFG.parts.find(p => p.id === id)).filter(d => d && imgs[d.file]);
+        const legPivots = CFG.parts.filter(p => p.drop && P[p.pivot]).map(p => P[p.pivot]);
+        const garment = raster(x => x.drawImage(source, 0, 0, SW, SH));
+        const body = raster(x => {
+          if (bodyImg) x.drawImage(bodyImg, 0, 0, SW, SH);
+          for (const q of chestParts) x.drawImage(imgs[q.file], 0, 0, SW, SH);
+          // The skeleton's own torso as well, for body art with gaps in it.
+          const hull = armDefs.map(d => P[d.pivot]).concat(legPivots.slice().reverse());
+          if (hull.length >= 3) {
+            x.beginPath();
+            hull.forEach((q, k) => (k ? x.lineTo(q.x, q.y) : x.moveTo(q.x, q.y)));
+            x.closePath();
+            x.fill();
+          }
+        });
+        const dBody = distTo(body);
+        const arms = armDefs.map(def => {
+          const J = P[def.pivot], H = P[def.child];
+          const mask = raster(x => {
+            x.drawImage(imgs[def.file], 0, 0, SW, SH);
+            // The bone itself, as wide as a thin arm, for art that is missing.
+            x.lineWidth = 44; x.lineCap = 'round';
+            x.beginPath(); x.moveTo(J.x, J.y); x.lineTo(H.x, H.y); x.stroke();
+          });
+          return { id: def.id, J, side: Math.sign(J.x - neck.x) || 1, dArm: distTo(mask) };
+        });
+        // -2: not garment, -1: free (filled in), 0: torso seed, 1 + k: arm k's seed.
+        const label = new Int8Array(n).fill(-2);
+        let gy1 = -1;
+        for (let i = 0; i < n; i++) {
+          if (!garment[i]) continue;
+          label[i] = -1;
+          const x = (i % gw + 0.5) * S, y = (Math.floor(i / gw) + 0.5) * S;
+          gy1 = Math.max(gy1, y);
+          let best = -1, bestD = Infinity;
+          arms.forEach((a, k) => {
+            if (a.side * (x - neck.x) <= 0) return;
+            const rJ = Math.hypot(x - a.J.x, y - a.J.y);
+            // Clearly outside the body: a bodice that bulges a little past
+            // the chest's outline (under a resting arm) stays the torso's.
+            if (rJ > SKIN.joint && dBody[i] > SKIN.armpit && a.dArm[i] <= SKIN.reach && a.dArm[i] < bestD) {
+              best = k; bestD = a.dArm[i];
+            }
+          });
+          if (best >= 0) label[i] = 1 + best;
         }
-        const wc = chestWeights(ax, ay);
-        const torso = Math.max(0, 1 - (wa.arm_L || 0) - (wa.arm_R || 0));
-        for (const n in wc) wc[n] *= torso;
-        return { wa, wc };
-      }, 18);
+        // A sleeve wraps its arm: keep a group of arm cells only if it covers
+        // the arm's bone past the shoulder. Cloth that merely sticks out
+        // beside the arm (a wide bodice under it) goes back to being free.
+        arms.forEach((a, k) => {
+          const H = P[armDefs[k].child], bx = H.x - a.J.x, by = H.y - a.J.y, bl = bx * bx + by * by || 1;
+          const onBone = (x, y) => {
+            const t = Math.max(0, Math.min(1, ((x - a.J.x) * bx + (y - a.J.y) * by) / bl));
+            return Math.hypot(x - a.J.x - bx * t, y - a.J.y - by * t) <= S * 1.5;
+          };
+          const seen = new Uint8Array(n), queue = new Int32Array(n);
+          for (let s = 0; s < n; s++) {
+            if (label[s] !== 1 + k || seen[s]) continue;
+            let head = 0, tail = 0, wraps = false;
+            queue[tail++] = s; seen[s] = 1;
+            while (head < tail) {
+              const i = queue[head++], x = i % gw;
+              if (!wraps && onBone((x + 0.5) * S, (Math.floor(i / gw) + 0.5) * S)) wraps = true;
+              for (const j of [x > 0 ? i - 1 : -1, x < gw - 1 ? i + 1 : -1, i - gw, i + gw]) {
+                if (j < 0 || j >= n || seen[j] || label[j] !== 1 + k) continue;
+                seen[j] = 1; queue[tail++] = j;
+              }
+            }
+            if (!wraps) for (let q = 0; q < tail; q++) label[queue[q]] = -1;
+          }
+        });
+        const ids = arms.map(a => a.id);
+        const seeded = new Uint8Array(n);
+        let anyArm = false;
+        for (let i = 0; i < n; i++) if (label[i] >= 1) { seeded[i] = 1; anyArm = true; }
+        const fields = arms.map(() => new Float32Array(n));
+        if (!anyArm) return { ids, at: () => 0 };          // sleeveless: all torso
+        const dSeed = distTo(seeded);
+        const free = [];
+        for (let i = 0; i < n; i++) {
+          if (label[i] !== -1) continue;
+          const x = (i % gw + 0.5) * S, y = (Math.floor(i / gw) + 0.5) * S;
+          const rJ = Math.min(...arms.map(a => Math.hypot(x - a.J.x, y - a.J.y)));
+          const inBody = dBody[i] <= S && rJ > SKIN.joint;
+          const waist = y > gy1 - 20 && dBody[i] <= SKIN.armpit;     // the hem / a dress's waist stays on the body
+          // The farther from the shoulder, the farther a raised sleeve swings,
+          // so the armpit's band of bending cloth widens with the distance.
+          if ((inBody || waist) && dSeed[i] > SKIN.armpit + 0.25 * Math.max(0, rJ - SKIN.joint)) label[i] = 0;
+          else free.push(i);
+        }
+        // Harmonic fill of the free cells (over-relaxed Gauss-Seidel), each
+        // arm on its own; seeds stay fixed, the garment's edge is a free edge.
+        const nb = i => {
+          const x = i % gw, out = [];
+          if (x > 0 && label[i - 1] !== -2) out.push(i - 1);
+          if (x < gw - 1 && label[i + 1] !== -2) out.push(i + 1);
+          if (i >= gw && label[i - gw] !== -2) out.push(i - gw);
+          if (i + gw < n && label[i + gw] !== -2) out.push(i + gw);
+          return out;
+        };
+        const links = free.map(nb);
+        fields.forEach((v, k) => {
+          for (let i = 0; i < n; i++) if (label[i] === 1 + k) v[i] = 1;
+          for (let it = 0; it < 600; it++) {
+            let delta = 0;
+            for (let f = 0; f < free.length; f++) {
+              const L = links[f];
+              if (!L.length) continue;
+              let s = 0;
+              for (const j of L) s += v[j];
+              const i = free[f], nv = Math.max(0, Math.min(1, v[i] + 1.85 * (s / L.length - v[i])));
+              delta = Math.max(delta, Math.abs(nv - v[i]));
+              v[i] = nv;
+            }
+            if (delta < 1e-4) break;
+          }
+        });
+        // Carry the values a few cells past the garment's edge (mesh points
+        // sit on a coarser grid, some of them just outside the cloth).
+        let ring = [];
+        const known = new Uint8Array(n);
+        for (let i = 0; i < n; i++) if (label[i] !== -2) { known[i] = 1; ring.push(i); }
+        for (let r = 0; r < 6 && ring.length; r++) {
+          const next = [];
+          for (const i of ring) {
+            const x = i % gw;
+            for (const j of [x > 0 ? i - 1 : -1, x < gw - 1 ? i + 1 : -1, i - gw, i + gw]) {
+              if (j < 0 || j >= n || known[j]) continue;
+              known[j] = 1;
+              fields.forEach(v => { v[j] = v[i]; });
+              next.push(j);
+            }
+          }
+          ring = next;
+        }
+        // Bilinear sample of arm k's weight at source px (ax, ay).
+        const at = (ax, ay, k) => {
+          const v = fields[k];
+          const fx = Math.max(0, Math.min(gw - 1.001, ax / S - 0.5)), fy = Math.max(0, Math.min(gh - 1.001, ay / S - 0.5));
+          const x0 = Math.floor(fx), y0 = Math.floor(fy), tx = fx - x0, ty = fy - y0, i = y0 * gw + x0;
+          return (v[i] * (1 - tx) + v[i + 1] * tx) * (1 - ty) + (v[i + gw] * (1 - tx) + v[i + gw + 1] * tx) * ty;
+        };
+        return { ids, at, label, gw, gh, step: S };
+      };
+      // The one-piece garment's mesh: each point follows the torso (and the
+      // chest's bounce) and each arm by its weights; drawMesh blends the
+      // arms' turns by angle, so the shoulders and armpits bend like cloth
+      // instead of folding flat. Cells are drawn sleeves first, bodice last:
+      // where a lowered sleeve tucks in, the bodice stays on top of it.
+      const sleeveMesh = (c, ox, oy, field) => {
+        const cells = Math.max(MESH_CELLS, Math.ceil(Math.max(c.width, c.height) / (Math.max(4, SKIN.cell) * cs)));
+        const m = meshOf(c, ox, oy, 'N', (ax, ay) => {
+          const wa = {};
+          let arm = 0;
+          field.ids.forEach((id, k) => {
+            const w = field.at(ax, ay, k);
+            if (w > 0.002) { wa[id] = w; arm += w; }
+          });
+          const wc = chestWeights(ax, ay);
+          for (const o in wc) wc[o] *= Math.max(0, 1 - arm);
+          return { wa, wc };
+        }, cells);
+        const row = m.nx + 1;
+        const armOf = i => { const q = m.pts[i]; let s = 0; for (const id in q.wa) s += q.wa[id]; return s; };
+        const key = c0 => Math.max(armOf(c0), armOf(c0 + 1), armOf(c0 + row), armOf(c0 + row + 1));
+        m.cells = m.cells.map(c0 => [c0, key(c0)]).sort((a, b) => b[1] - a[1] || a[0] - b[0]).map(e => e[0]);
+        m.skinned = true;
+        m.field = field;                   // weights by source px: field.at(x, y, k) for field.ids[k]
+        return m;
+      };
       // The blowing part of a skirt: its pixels below the waistband line.
       let blowMask = null, blowY = 0;
       if (blow && cloth) {
@@ -1208,10 +1414,11 @@
       };
 
       // One upper garment, drawn above the body/chest and under the head.
-      // Use rigid rounded sleeve pieces by default, or the older continuous
-      // mesh when explicitly disabled in ragdoll_config.js.
+      // By default it stays in one piece and is skinned to the torso and
+      // both arms (sleeveMesh). sleeveSkin: false in ragdoll_config.js
+      // brings back the older rigid round sleeve caps (sleeveJoint).
       if (armCloth && armCloth.meshUpper) {
-        const round = CFG.sleeveJoint !== false;
+        const round = CFG.sleeveSkin === false && !!CFG.sleeveJoint;
         const cut = round ? roundSleeves(armCloth.meshUpper) : { torso: armCloth.meshUpper, sleeves: [] };
         const at = out.findIndex(o => o.id === 'head');
         const insertAt = at < 0 ? out.length : at;
@@ -1226,7 +1433,7 @@
           out.splice(insertAt + cut.sleeves.length, 0, {
             id: 'garment_mesh', pivot: 'N', child: 'P', canvas: c, ox, oy,
             restAngle: Math.atan2(ch.y - pv.y, ch.x - pv.x),
-            mesh: round ? (chestParts.length ? chestMesh(c, ox, oy, seams) : null) : sleeveMesh(c, ox, oy),
+            mesh: round ? (chestParts.length ? chestMesh(c, ox, oy, seams) : null) : sleeveMesh(c, ox, oy, skinField(cut.torso)),
           });
         }
       }
@@ -1386,7 +1593,104 @@
     // where its corners went, so the layer bends smoothly with no gaps.
     // Returns false (draw it flat) when nothing has moved.
     drawMesh(ctx, part, inv, ang, pic = part.canvas) {
+      const M = part.mesh, pts = M.pts;
+      const pose = this.meshPose(part, ang);
+      if (!pose) return false;
+      const X = pose.X, Y = pose.Y;
+
+      const cv = pic, row = M.nx + 1;
+      // Each cell is drawn as one patch of the picture stretched onto the
+      // parallelogram that best fits where its four corners went (no clipping,
+      // which is what makes this cheap). A couple of px of overlap hides the
+      // tiny mismatch between neighbouring patches.
+      const OV = 2;
+      // Into the part's frame: canvas px of the picture, with the pivot at 0.
+      ctx.save();
+      ctx.translate(-part.ox * inv, -part.oy * inv);
+      const sx0 = part.ox * inv, sy0 = part.oy * inv;
+      // One triangle of a cell, mapped exactly and clipped to itself (grown
+      // by a fraction of a px so neighbours meet without a hairline).
+      // (u0, v0) -> P, (u0 + du, v0) -> Q, (u0, v0 + dv) -> R.
+      const tri = (P, Q, R, u0, v0, du, dv, uMin, vMin, uMax, vMax) => {
+        const ax = (X[Q] - X[P]) / du, ay = (Y[Q] - Y[P]) / du;
+        const bx = (X[R] - X[P]) / dv, by = (Y[R] - Y[P]) / dv;
+        const ex = X[P] + sx0 - ax * u0 - bx * v0, ey = Y[P] + sy0 - ay * u0 - by * v0;
+        const cx = (X[P] + X[Q] + X[R]) / 3 + sx0, cy = (Y[P] + Y[Q] + Y[R]) / 3 + sy0;
+        ctx.save();
+        ctx.beginPath();
+        for (const i of [P, Q, R]) {
+          const px = X[i] + sx0, py = Y[i] + sy0, d = Math.hypot(px - cx, py - cy) || 1, g = 1 + 0.9 / d;
+          ctx.lineTo(cx + (px - cx) * g, cy + (py - cy) * g);
+        }
+        ctx.closePath();
+        ctx.clip();
+        ctx.transform(ax, ay, bx, by, ex, ey);
+        ctx.drawImage(cv, uMin, vMin, uMax - uMin, vMax - vMin, uMin, vMin, uMax - uMin, vMax - vMin);
+        ctx.restore();
+      };
+      // Cells that did not move at all (the bodice while only an arm moves)
+      // are drawn together at the end as the flat picture clipped to them:
+      // the same pixels as at rest, with no doubled edges between cells.
+      const k = this.k, still = [];
+      const unmoved = i => Math.abs(X[i] - pts[i].sx * k) < 0.05 && Math.abs(Y[i] - pts[i].sy * k) < 0.05;
+      for (const c of M.cells) {
+        const a0 = c, a1 = c + 1, a2 = c + row, a3 = c + row + 1;   // TL, TR, BL, BR
+        const p0 = pts[a0], p3 = pts[a3];
+        const cw = p3.u - p0.u, ch = p3.v - p0.v;
+        if (cw <= 0 || ch <= 0) continue;
+        if (unmoved(a0) && unmoved(a1) && unmoved(a2) && unmoved(a3)) { still.push(c); continue; }
+        // A cell bent too much for one parallelogram (where a sleeve turns
+        // away from the bodice) is drawn as its two triangles, exactly.
+        const bx4 = X[a1] + X[a2] - X[a0] - X[a3], by4 = Y[a1] + Y[a2] - Y[a0] - Y[a3];
+        if (M.skinned && bx4 * bx4 + by4 * by4 > 0.36) {
+          const u0 = Math.max(0, p0.u - OV), v0 = Math.max(0, p0.v - OV);
+          const u1 = Math.min(cv.width, p3.u + OV), v1 = Math.min(cv.height, p3.v + OV);
+          tri(a0, a1, a2, p0.u, p0.v, cw, ch, u0, v0, u1, v1);
+          tri(a3, a2, a1, p3.u, p3.v, -cw, -ch, u0, v0, u1, v1);
+          continue;
+        }
+        // Axes: the average of the two horizontal edges and the two vertical ones.
+        const ax = ((X[a1] - X[a0]) + (X[a3] - X[a2])) / 2 / cw, ay = ((Y[a1] - Y[a0]) + (Y[a3] - Y[a2])) / 2 / cw;
+        const bx = ((X[a2] - X[a0]) + (X[a3] - X[a1])) / 2 / ch, by = ((Y[a2] - Y[a0]) + (Y[a3] - Y[a1])) / 2 / ch;
+        const mx = (X[a0] + X[a1] + X[a2] + X[a3]) / 4 + sx0, my = (Y[a0] + Y[a1] + Y[a2] + Y[a3]) / 4 + sy0;
+        const cu = p0.u + cw / 2, cvv = p0.v + ch / 2;
+        const u0 = Math.max(0, p0.u - OV), v0 = Math.max(0, p0.v - OV);
+        const u1 = Math.min(cv.width, p3.u + OV), v1 = Math.min(cv.height, p3.v + OV);
+        ctx.save();
+        // Maps picture px (u, v) to (mx, my) + (u - cu) * a + (v - cv) * b.
+        ctx.transform(ax, ay, bx, by, mx - ax * cu - bx * cvv, my - ay * cu - by * cvv);
+        ctx.drawImage(cv, u0, v0, u1 - u0, v1 - v0, u0, v0, u1 - u0, v1 - v0);
+        ctx.restore();
+      }
+      if (still.length) {
+        ctx.save();
+        ctx.beginPath();
+        for (const c of still) {
+          const p0 = pts[c], p3 = pts[c + row + 1];
+          ctx.rect(p0.u * inv, p0.v * inv, (p3.u - p0.u) * inv, (p3.v - p0.v) * inv);
+        }
+        ctx.clip();
+        ctx.drawImage(cv, 0, 0, cv.width * inv, cv.height * inv);
+        ctx.restore();
+      }
+      ctx.restore();
+      return true;
+    }
+
+    // Where each point of a bending layer's mesh goes this frame, in the
+    // part's frame (pivot at 0, turned by `ang`), CSS px: { X, Y, moved }, or
+    // null when nothing has moved (draw it flat). The arrays are reused from
+    // frame to frame. A one-piece garment's point turns with each arm by its
+    // weight (wa): the turn is blended by ANGLE about that arm's shoulder,
+    // so a half-weighted shoulder point turns half as far and keeps its
+    // distance from the joint (blending the two positions instead would
+    // pinch the cloth toward the shoulder as the arm rises).
+    meshPose(part, ang) {
       const k = this.k, M = part.mesh, pts = M.pts;
+      if (ang === undefined) {
+        const a = this.p[part.pivot], b = this.p[part.child];
+        ang = Math.atan2(b.y - a.y, b.x - a.x) - part.restAngle;
+      }
       const ca = Math.cos(-ang), sa = Math.sin(-ang);
       const chest = {};
       for (const n of SOFT) {
@@ -1417,14 +1721,15 @@
           }
           arms[id] = { x: dx * ca - dy * sa, y: dx * sa + dy * ca,
             sx: source.x - restOrigin.x, sy: source.y - restOrigin.y,
-            c: Math.cos(rel), s: Math.sin(rel) };
+            rel: wrap(rel) };
         }
       }
       const aL = this.hem.L.a, aR = this.hem.R.a;
       const lift = part.flare !== undefined ? this.skirtLift : 0;
       // Where each point goes, in the part's frame, CSS px.
       let moved = 0;
-      const X = new Float32Array(pts.length), Y = new Float32Array(pts.length);
+      if (!M.X || M.X.length !== pts.length) { M.X = new Float32Array(pts.length); M.Y = new Float32Array(pts.length); }
+      const X = M.X, Y = M.Y;
       for (let i = 0; i < pts.length; i++) {
         const q = pts[i];
         let sx = q.sx, sy = q.sy;
@@ -1448,46 +1753,19 @@
         if (q.wa) for (const id in q.wa) {
           const a = arms[id], w = q.wa[id];
           if (!a || !w) continue;
+          // Turned by w * the arm's turn about its rest shoulder, and moved
+          // by w * how far the shoulder itself went (a raised arm's lift).
           const dx = (q.sx - a.sx) * k, dy = (q.sy - a.sy) * k;
-          x += w * (a.x + dx * a.c - dy * a.s - q.sx * k);
-          y += w * (a.y + dx * a.s + dy * a.c - q.sy * k);
+          const t = w * a.rel, c = Math.cos(t) - 1, s = Math.sin(t);
+          x += w * (a.x - a.sx * k) + dx * c - dy * s;
+          y += w * (a.y - a.sy * k) + dx * s + dy * c;
         }
         if (q.wc) for (const n in q.wc) { const d = chest[n], w = q.wc[n]; if (d && w) { x += d.x * w; y += d.y * w; } }
         X[i] = x; Y[i] = y;
         moved = Math.max(moved, Math.abs(x - q.sx * k), Math.abs(y - q.sy * k));
       }
-      if (moved < 0.25) return false;
-
-      const cv = pic, row = M.nx + 1;
-      // Each cell is drawn as one patch of the picture stretched onto the
-      // parallelogram that best fits where its four corners went (no clipping,
-      // which is what makes this cheap). A couple of px of overlap hides the
-      // tiny mismatch between neighbouring patches.
-      const OV = 2;
-      // Into the part's frame: canvas px of the picture, with the pivot at 0.
-      ctx.save();
-      ctx.translate(-part.ox * inv, -part.oy * inv);
-      for (let i = 0; i < pts.length; i++) { X[i] += part.ox * inv; Y[i] += part.oy * inv; }
-      for (const c of M.cells) {
-        const a0 = c, a1 = c + 1, a2 = c + row, a3 = c + row + 1;   // TL, TR, BL, BR
-        const p0 = pts[a0], p3 = pts[a3];
-        const cw = p3.u - p0.u, ch = p3.v - p0.v;
-        if (cw <= 0 || ch <= 0) continue;
-        // Axes: the average of the two horizontal edges and the two vertical ones.
-        const ax = ((X[a1] - X[a0]) + (X[a3] - X[a2])) / 2 / cw, ay = ((Y[a1] - Y[a0]) + (Y[a3] - Y[a2])) / 2 / cw;
-        const bx = ((X[a2] - X[a0]) + (X[a3] - X[a1])) / 2 / ch, by = ((Y[a2] - Y[a0]) + (Y[a3] - Y[a1])) / 2 / ch;
-        const mx = (X[a0] + X[a1] + X[a2] + X[a3]) / 4, my = (Y[a0] + Y[a1] + Y[a2] + Y[a3]) / 4;
-        const cu = p0.u + cw / 2, cvv = p0.v + ch / 2;
-        const u0 = Math.max(0, p0.u - OV), v0 = Math.max(0, p0.v - OV);
-        const u1 = Math.min(cv.width, p3.u + OV), v1 = Math.min(cv.height, p3.v + OV);
-        ctx.save();
-        // Maps picture px (u, v) to (mx, my) + (u - cu) * a + (v - cv) * b.
-        ctx.transform(ax, ay, bx, by, mx - ax * cu - bx * cvv, my - ay * cu - by * cvv);
-        ctx.drawImage(cv, u0, v0, u1 - u0, v1 - v0, u0, v0, u1 - u0, v1 - v0);
-        ctx.restore();
-      }
-      ctx.restore();
-      return true;
+      if (moved < 0.25) return null;
+      return { X, Y, moved };
     }
 
     // Redraw each shoulder line from the neck (on the body) to the arm, wherever

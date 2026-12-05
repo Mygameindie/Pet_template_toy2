@@ -151,8 +151,9 @@ a full set keeps its normal sprite. Turn it off with `ragdoll: false` in
   garment moves with which body part.
 - `engine/ragdoll.js` — the physics and the code that cuts the clothes up.
 - Drawing parts: `sprite_template/README.md`. Drawing clothes:
-  `clothing_template/README.md` (incl. the `hangs` / `blows` / `stiff` / `suit` flags
-  and the optional `_over`, `_under`, `_arm_L`, `_arm_R` pictures).
+  `clothing_template/README.md` (incl. one-piece tops and dresses whose sleeves
+  bend with the arms, `onePieceSleeves`, the `hangs` / `blows` / `stiff` / `suit`
+  flags and the optional `_over`, `_under`, `_arm_L`, `_arm_R` pictures).
 - The other modes draw `base.png`. It is the parts stacked in the standing
   pose, so keep it in sync when you redraw a part.
 

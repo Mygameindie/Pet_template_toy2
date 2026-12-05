@@ -1,10 +1,10 @@
 {
   "canonical": false,
-  "version": "1.1.4",
-  "hash": "sha256:a5bc84ef3f75f1b6c49b4cdfee971bcacaccbf8413b99c5bda0840410631b4ed",
+  "version": "1.2.0",
+  "hash": "sha256:666375b06058551aa19c472bcc3d8313adc879661ff31384b790330d624d268f",
   "source": {
     "repo": "Mygameindie/Pet_template_toy",
-    "ref": "engine-v1.1.4",
-    "commit": "8e9f997a91d5472385daeefe0cd28affe7bdb36d"
+    "ref": "feature/skinned-one-piece-sleeves",
+    "commit": "802bdf465b6f9c550b32c26bc64f12fd537f9b35"
   }
 }

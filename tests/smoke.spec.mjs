@@ -8,6 +8,7 @@
 // Run: npm test            (this repo)
 //      GAME_DIR=../Game npm test   (another game folder)
 import { test, expect } from "@playwright/test";
+import { fileURLToPath } from "node:url";
 
 const MODES = [
   ["#feed-btn", "feed"], ["#shower-btn", "shower"], ["#troll-btn", "trolling"],
@@ -255,13 +256,258 @@ test.describe("two pets", () => {
 });
 
 
-// A single garment PNG is cut at circular shoulder joints. The sleeve cap
-// and the torso overlap slightly; detached sleeves and sleeveless dresses
-// must not lose any bodice pixels.
-test("one-piece garment has independent round shoulder cuts", async ({ page }) => {
+// ---- One-piece shirts and dresses (skinned mesh) ---------------------------
+// tests/garment_lab.js lays plain shapes on the game's own skeleton and draws
+// one-piece garments of several shapes (long / short sleeves, one sleeve,
+// different sleeves, sleeveless, a dress with sleeves), so these checks do
+// not depend on a game's art.
+const LAB = fileURLToPath(new URL("./garment_lab.js", import.meta.url));
+async function openLab(page) {
+  await openGame(page);
+  await page.addScriptTag({ path: LAB });
+}
+
+test("one-piece garments stay in one piece in every pose", async ({ page }) => {
+  await openLab(page);
+  const rows = await page.evaluate(() => {
+    const L = window.__garmentLab, out = [];
+    for (const shape of L.SHAPES) {
+      L.wear(shape);
+      const ids = L.body.parts.map(p => p.id);
+      L.pose("rest");
+      const rest = L.pieces(L.render(["garment_mesh"]));
+      for (const pose of L.POSES) {
+        L.pose(pose);
+        const now = L.pieces(L.render(["garment_mesh"]));
+        out.push({ shape, pose, mesh: ids.includes("garment_mesh"), cut: ids.some(id => /_round_cloth$/.test(id)),
+          piecesRest: rest.count, pieces: now.count, area: now.solid / rest.solid, stretch: L.stretch().max });
+      }
+    }
+    return out;
+  });
+  for (const r of rows) {
+    const what = `${r.shape} / ${r.pose}`;
+    expect(r.mesh, `${what}: one garment mesh`).toBe(true);
+    expect(r.cut, `${what}: no sleeve cut off into its own piece`).toBe(false);
+    expect(r.piecesRest, `${what}: drawn as one piece at rest`).toBe(1);
+    expect(r.pieces, `${what}: still one piece (no gap or torn sleeve)`).toBe(1);
+    expect(r.area, `${what}: no cloth lost`).toBeGreaterThan(0.8);
+    expect(r.area, `${what}: no ballooning`).toBeLessThan(1.4);
+    expect(r.stretch, `${what}: no cell stretched more than 8x`).toBeLessThan(8);
+  }
+});
+
+test("each sleeve follows its own arm; neckline, bodice and sleeveless stay", async ({ page }) => {
+  await openLab(page);
+  const r = await page.evaluate(() => {
+    const L = window.__garmentLab, P = L.P, cfg = L.cfg;
+    // A point on each sleeve, 85 px down the arm from the shoulder (past the
+    // shoulder's blend, so it is all arm).
+    const along = (id, t) => {
+      const d = cfg.parts.find(p => p.id === id), a = P[d.pivot], b = P[d.child], n = Math.hypot(b.x - a.x, b.y - a.y);
+      return { x: Math.round(a.x + (b.x - a.x) * t / n), y: Math.round(a.y + (b.y - a.y) * t / n) };
+    };
+    const sl = along("arm_L", 85), sr = along("arm_R", 85);
+    const out = {};
+    for (const shape of ["long", "short", "oneSleeve", "asymmetric", "dress", "sleeveless"]) {
+      L.wear(shape);
+      L.pose("rest");
+      const rest = L.render(["garment_mesh"]);
+      const o = out[shape] = {
+        wL: L.weight("arm_L", sl.x, sl.y), wR: L.weight("arm_R", sr.x, sr.y),
+        neck: Math.max(L.weight("arm_L", P.N.x - 20, P.N.y + 5), L.weight("arm_R", P.N.x + 20, P.N.y + 5)),
+        centre: Math.max(L.weight("arm_L", P.N.x, P.N.y + 80), L.weight("arm_R", P.N.x, P.N.y + 80)),
+        shoulder: L.weight("arm_L", P.SL.x - 8, P.SL.y - 18),
+      };
+      L.pose("leftUp");
+      let img = L.render(["garment_mesh"]);
+      o.leftFollows = L.followsArm(img, "arm_L", sl.x, sl.y);
+      o.leftLeavesRight = !L.differs(rest, img, Math.round(P.N.x + 40), 0, cfg.SRC_W, cfg.SRC_H);
+      o.leftMoves = L.differs(rest, img, 0, 0, cfg.SRC_W, cfg.SRC_H);
+      L.pose("rightUp");
+      img = L.render(["garment_mesh"]);
+      o.rightFollows = L.followsArm(img, "arm_R", sr.x, sr.y);
+      o.rightLeavesLeft = !L.differs(rest, img, 0, 0, Math.round(P.N.x - 40), cfg.SRC_H);
+      o.rightMoves = L.differs(rest, img, 0, 0, cfg.SRC_W, cfg.SRC_H);
+      L.pose("bothDown");
+      img = L.render(["garment_mesh"]);
+      o.downFollows = L.followsArm(img, "arm_L", sl.x - 20, sl.y + 12) || L.followsArm(img, "arm_L", sl.x, sl.y);
+      // The chest's bounce moves the bodice over it, not the far sleeve.
+      L.pose("rest");
+      L.body.p.CL.y += 8; L.body.p.CR.y += 8;
+      img = L.render(["garment_mesh"]);
+      o.chestMoves = L.differs(rest, img, Math.round(P.SL.x), Math.round(P.N.y + 30), Math.round(P.SR.x), Math.round(P.N.y + 130));
+      const far = along("arm_L", 92);
+      o.farSleeveStill = !L.differs(rest, img, far.x - 6, far.y - 6, far.x + 6, far.y + 6);
+    }
+    return out;
+  });
+  for (const shape of ["long", "short", "asymmetric", "dress"]) {
+    const o = r[shape];
+    expect(o.wL, `${shape}: left sleeve weighted to the left arm`).toBeGreaterThan(0.95);
+    expect(o.wR, `${shape}: right sleeve weighted to the right arm`).toBeGreaterThan(0.95);
+    expect(o.leftFollows && o.rightFollows && o.downFollows, `${shape}: sleeves follow the arms up and down`).toBe(true);
+    expect(o.leftLeavesRight && o.rightLeavesLeft, `${shape}: one arm never moves the other side`).toBe(true);
+    expect(o.shoulder, `${shape}: the shoulder blends between arm and torso`).toBeGreaterThan(0.1);
+    expect(o.shoulder, `${shape}: the shoulder blends between arm and torso`).toBeLessThan(0.9);
+  }
+  for (const shape of Object.keys(r)) {
+    expect(r[shape].neck, `${shape}: neckline stays on the torso`).toBeLessThan(0.02);
+    expect(r[shape].centre, `${shape}: bodice centre stays on the torso`).toBeLessThan(0.02);
+    expect(r[shape].chestMoves, `${shape}: bodice moves with the chest`).toBe(true);
+    expect(r[shape].farSleeveStill, `${shape}: chest bounce leaves the sleeve`).toBe(true);
+  }
+  expect(r.oneSleeve.wL).toBeGreaterThan(0.95);
+  expect(r.oneSleeve.wR, "one sleeve: the bare side is torso").toBeLessThan(0.02);
+  expect(r.oneSleeve.leftFollows).toBe(true);
+  expect(r.oneSleeve.rightMoves, "one sleeve: the bare arm moves nothing").toBe(false);
+  expect(r.sleeveless.leftMoves || r.sleeveless.rightMoves, "sleeveless: arms move nothing").toBe(false);
+});
+
+test("a dress's skirt keeps its own physics; arms never bend it", async ({ page }) => {
+  await openLab(page);
+  const r = await page.evaluate(() => {
+    const L = window.__garmentLab;
+    L.wear("dress");
+    const ids = L.body.parts.map(p => p.id);
+    L.pose("rest");
+    const skirt = L.render(["skirt"]), whole = L.pieces(L.render(["skirt", "garment_mesh"]));
+    const out = { skirt: ids.includes("skirt"), restPieces: whole.count, poses: {} };
+    for (const pose of ["leftUp", "rightUp", "bothUp", "bothDown", "leftUpRightDown"]) {
+      L.pose(pose);
+      out.poses[pose] = {
+        skirtSame: !L.differs(skirt, L.render(["skirt"]), 0, 0, L.cfg.SRC_W, L.cfg.SRC_H),
+        pieces: L.pieces(L.render(["skirt", "garment_mesh"])).count,
+      };
+    }
+    // Falling: the skirt blows up and stays joined at the waist.
+    L.pose("rest");
+    L.body.skirtLift = 0.8;
+    out.blownPieces = L.pieces(L.render(["skirt", "garment_mesh"])).count;
+    out.blown = L.differs(skirt, L.render(["skirt"]), 0, 0, L.cfg.SRC_W, L.cfg.SRC_H);
+    L.body.skirtLift = 0;
+    return out;
+  });
+  expect(r.skirt, "the dress's skirt is its own part").toBe(true);
+  expect(r.restPieces, "bodice and skirt meet at the waist").toBe(1);
+  for (const [pose, p] of Object.entries(r.poses)) {
+    expect(p.skirtSame, `${pose}: skirt untouched by the arms`).toBe(true);
+    expect(p.pieces, `${pose}: bodice and skirt still joined`).toBe(1);
+  }
+  expect(r.blown, "the skirt still blows up while falling").toBe(true);
+  expect(r.blownPieces, "a blown skirt stays joined at the waist").toBe(1);
+});
+
+// The game's own one-piece garments, worn for real: the arms stay free (cuffs
+// or not), dragging by either hand and throwing never tear the garment into
+// more pieces than it has at rest (a detached sleeve may touch the bodice and
+// count as one with it), and a colour change rebuilds it.
+test("real one-piece garments: free arms, drag by each hand, fall, colours", async ({ page }) => {
+  const problems = watchPage(page);
+  await openGame(page);
+  const items = await page.evaluate(() => {
+    const out = [];
+    const n = (window.GAME_CONFIG.pets || [{}]).length;
+    for (let p = 0; p < n; p++) {
+      const cat = window.dressUpCatalog[p] || {};
+      const seen = new Set();
+      for (const k of Object.keys(cat)) {
+        for (const id of Object.keys(cat[k].items)) {
+          const it = cat[k].items[id];
+          if (id === "0" || !it.img || it.img._failed || !it.img.naturalWidth) continue;
+          if (!window.outfitUsesSleeveMesh(it) || seen.has(k)) continue;
+          seen.add(k);
+          out.push({ pet: p, key: k, id });
+        }
+      }
+    }
+    return out;
+  });
+  test.skip(!items.length, "this game has no one-piece top or dress art");
+  for (const { pet, key, id } of items) {
+    const what = `pet ${pet + 1} ${key} ${id}`;
+    await page.evaluate(([p, k, i]) => {
+      const sel = window.selectedClothes[p];
+      Object.keys(sel).forEach(c => { sel[c] = 0; });
+      sel[k] = i;
+      // A cuffs: true flag must not lock the arms of a one-piece garment.
+      window.dressUpCatalog[p][k].items[i].cuffs = true;
+    }, [pet, key, id]);
+    await page.waitForFunction(p => {
+      const b = window.getPetBody(p);
+      return b && b.parts && b.parts.some(q => q.id === "garment_mesh");
+    }, pet, { timeout: 10_000 });
+    const pieces = () => page.evaluate(p => {
+      const b = window.getPetBody(p), cv = document.getElementById("canvas");
+      const all = b.parts, c = document.createElement("canvas");
+      c.width = cv.width; c.height = cv.height;
+      const x = c.getContext("2d", { willReadFrequently: true });
+      const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+      b.parts = all.filter(q => q.id === "garment_mesh");
+      try { b.draw(x, 0, 0, dpr); } finally { b.parts = all; }
+      const d = x.getImageData(0, 0, c.width, c.height).data, w = c.width, h = c.height;
+      const seen = new Uint8Array(w * h), q = new Int32Array(w * h);
+      let count = 0;
+      for (let s = 0; s < w * h; s++) {
+        if (d[s * 4 + 3] < 128 || seen[s]) continue;
+        let head = 0, tail = 0; q[tail++] = s; seen[s] = 1;
+        while (head < tail) {
+          const i = q[head++], px = i % w, py = (i / w) | 0;
+          for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+            const nx = px + dx, ny = py + dy, j = ny * w + nx;
+            if (nx < 0 || ny < 0 || nx >= w || ny >= h || seen[j] || d[j * 4 + 3] < 128) continue;
+            seen[j] = 1; q[tail++] = j;
+          }
+        }
+        if (tail >= 40) count++;
+      }
+      return count;
+    }, pet);
+    expect(await page.evaluate(p => window.getPetBody(p).armsLocked, pet), `${what}: arms not locked`).toBe(false);
+    await page.waitForTimeout(1500);
+    const rest = await pieces();
+    expect(rest, `${what}: drawn`).toBeGreaterThan(0);
+    for (const hand of ["HL", "HR"]) {
+      const at = await page.evaluate(([p, n]) => {
+        const b = window.getPetBody(p), cv = document.getElementById("canvas"), r = cv.getBoundingClientRect();
+        return { x: r.left + b.p[n].x * r.width / cv.width, y: r.top + b.p[n].y * r.height / cv.height };
+      }, [pet, hand]);
+      await page.mouse.move(at.x, at.y);
+      await page.mouse.down();
+      for (let s = 1; s <= 10; s++) { await page.mouse.move(at.x, at.y - s * 20); await page.waitForTimeout(30); }
+      await page.waitForTimeout(400);
+      const held = await page.evaluate(p => { const b = window.getPetBody(p); return b.pin && b.pin.name; }, pet);
+      expect(held, `${what}: held by ${hand}`).toBe(hand);
+      expect(await pieces(), `${what}: one piece while hanging by ${hand}`).toBeLessThanOrEqual(rest);
+      for (let s = 1; s <= 5; s++) { await page.mouse.move(at.x + s * 50, at.y - 200 - s * 10); await page.waitForTimeout(16); }
+      await page.mouse.up();
+      await page.waitForTimeout(150);
+      expect(await pieces(), `${what}: one piece while falling (${hand})`).toBeLessThanOrEqual(rest);
+      await page.waitForTimeout(2500);
+    }
+    // A colour rebuilds the garment; still skinned and whole.
+    await page.evaluate(([p, k]) => { (window.clothingColors[p] = window.clothingColors[p] || {})[k] = "Blue"; }, [pet, key]);
+    await page.waitForFunction(p => {
+      const b = window.getPetBody(p), m = b && b.parts && b.parts.find(q => q.id === "garment_mesh");
+      return m && m.mesh && m.mesh.skinned;
+    }, pet);
+    await page.waitForTimeout(800);
+    expect(await pieces(), `${what}: one piece after a colour change`).toBeLessThanOrEqual(rest);
+  }
+  expect(problems).toEqual([]);
+});
+
+// The older route, kept for games that turn the skinned mesh off
+// (sleeveSkin: false in ragdoll_config.js): a single garment PNG is cut at
+// circular shoulder joints. The sleeve cap and the torso overlap slightly;
+// detached sleeves and sleeveless dresses must not lose any bodice pixels.
+test("sleeveSkin: false still cuts round shoulder caps", async ({ page }) => {
   await openGame(page);
   const result = await page.evaluate(() => {
     const cfg = window.RAGDOLL_CONFIG, body = new window.PetRagdoll.Ragdoll();
+    const skin = cfg.sleeveSkin;
+    cfg.sleeveSkin = false;
+    try {
     const mk = () => { const c = document.createElement("canvas"); c.width = cfg.SRC_W; c.height = cfg.SRC_H; return c; };
     const imgs = {};
     for (const name of ["body", "arm_L", "arm_R", "head"]) {
@@ -324,6 +570,7 @@ test("one-piece garment has independent round shoulder cuts", async ({ page }) =
     const sleeveless = !find("arm_L_round_cloth") && !find("arm_R_round_cloth") &&
       alpha(find("garment_mesh"), 340, 670) === 255;
     return { left, right, round, center, overlap, leftMoves, rightMoves, detached, sleeveless };
+    } finally { cfg.sleeveSkin = skin; }
   });
   expect(result).toEqual({ left: true, right: true, round: true, center: true, overlap: true,
     leftMoves: true, rightMoves: true, detached: true, sleeveless: true });

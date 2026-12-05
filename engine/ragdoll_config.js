@@ -133,11 +133,23 @@
   // so it costs nothing in the physics.
   const shoulderLift = { up: 16, in: 5, from: 10, full: 90 };
 
-  // Circular sleeve roots are cut around the existing shoulder pivots.
-  // Units are source-art pixels (851 x 1134). Set to false to restore the
-  // previous continuous shoulder mesh instead of cutting rounded sleeves.
+  // One-piece shirts and dresses (one PNG with the bodice and both sleeves)
+  // stay in one piece: a mesh skinned to the torso and both arms, worked
+  // out from the garment's own pixels (see clothing_template/README.md).
+  // Source-art pixels (851 x 1134):
+  //   joint  : around each shoulder pivot the cloth blends between the torso
+  //            and the arm (the shoulder cap); bigger = a softer shoulder.
+  //   armpit : the least width of cloth that bends between a sleeve and the
+  //            bodice under the arm; bigger = less stretch, rounder armpit.
+  //   reach  : how far from the arm picture a sleeve still counts as the
+  //            arm's (loose sleeves); cloth farther out follows the fabric.
+  //   step   : the weight grid; cell: the mesh drawn (smaller = smoother
+  //            bends, more draw calls).
+  // Set sleeveSkin to false to cut rigid round sleeve caps instead (the
+  // older method, sized by sleeveJoint).
+  const sleeveSkin = { joint: 34, armpit: 24, reach: 30, step: 4, cell: 12 };
   const sleeveJoint = { radius: 32, overlap: 4 };
-  const config = { sleeveJoint, shoulderLift, SRC_W, SRC_H, SOLE_Y, particles, soft, rigid, limits, shoulderLines, armpitLines, parts };
+  const config = { sleeveSkin, sleeveJoint, shoulderLift, SRC_W, SRC_H, SOLE_Y, particles, soft, rigid, limits, shoulderLines, armpitLines, parts };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = config;
   root.RAGDOLL_CONFIG = config;
