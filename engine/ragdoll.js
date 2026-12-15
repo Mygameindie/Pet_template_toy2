@@ -92,7 +92,8 @@
       this.stiffness = 1;
       this.groundT = 0;                    // seconds on the floor since it was last held or airborne
       this.up = null;                      // getting up: how far the standing pose is still turned/shifted
-      this.skirtLift = 0;                  // 0..1, how far the air has blown the skirt up (see blowSkirt)
+      this.skirtLift = 0; // normalized lift, 0..1
+      this.skirtVelocity = 0;
       this.hem = { L: { a: 0, v: 0 }, R: { a: 0, v: 0 } };   // each side of a skirt's swing about its hip (see swingHem)
       this.hipVel = null;
       this.pin = null;
@@ -137,6 +138,7 @@
     snapToPose() {
       this.up = null;
       this.skirtLift = 0;
+      this.skirtVelocity = 0;
       this.hem = { L: { a: 0, v: 0 }, R: { a: 0, v: 0 } };
       this.hipVel = null;
       for (const n of SKEL) {
@@ -377,6 +379,7 @@
     // feet-first through the air, i.e. along its own downward axis. It flips up
     // quickly and falls back a little slower.
     blowSkirt(dt) {
+      if (!(dt > 0)) return;
       const n = this.p.N, pl = this.p.P;
       const ax = pl.x - n.x, ay = pl.y - n.y, al = Math.hypot(ax, ay) || 1;
       const v = ((pl.x - pl.px) * ax + (pl.y - pl.py) * ay) / al / dt / (this.k / (250 / 1134));
@@ -384,9 +387,17 @@
       // Upside down, a skirt falls over toward the waist (the same fold, made by gravity).
       const upside = -Math.cos(this.frameAngle('torso'));
       want = Math.max(want, Math.max(0, Math.min(1, (upside - 0.2) / 0.7)) * 0.9);
-      const rate = want > this.skirtLift ? 12 : 4;
-      this.skirtLift += (want - this.skirtLift) * Math.min(1, rate * dt);
-      if (this.skirtLift < 0.002) this.skirtLift = 0;
+      // Exact damped spring for a constant target over this step. Keep
+      // momentum on landing and let the cloth settle more slowly than it fills.
+      const speed = want > this.skirtLift ? 21 : 10;
+      const decay = speed * 0.8, freq = speed * 0.6;
+      const a = this.skirtLift - want, v0 = this.skirtVelocity;
+      const fade = Math.exp(-decay * dt);
+      const c = fade * Math.cos(freq * dt), s = fade * Math.sin(freq * dt) / freq;
+      const next = want + a * c + (v0 + decay * a) * s;
+      this.skirtVelocity = v0 * c - (decay * v0 + speed * speed * a) * s;
+      this.skirtLift = Math.max(0, Math.min(1, next));
+      if (next <= 0 || next >= 1) this.skirtVelocity = 0;
     }
 
     // A skirt's hem is cloth, not part of the legs: each side swings about its
