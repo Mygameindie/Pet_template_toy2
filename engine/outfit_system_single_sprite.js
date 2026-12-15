@@ -909,7 +909,7 @@
     // 2) The skirt, bent through a mesh into its own small canvas (in picture
     //    pixels, at about screen resolution), shaded, then drawn on top.
     const { x0, y0, bw, bh, cen, hw, left: rowL, right: rowR } = L;
-    const padX = Math.ceil(bw * 1.5 + 8), padTop = Math.ceil(len * 0.9 + 8), padBot = 8;
+    const padX = Math.ceil(bw * 1.5 + 8), padTop = Math.ceil(len * 0.9 + 8), padBot = Math.ceil(len * 0.32 + 8); // downward lag, curved hem and waves
     const ox = x0 - padX, oy = y0 - padTop;
     const cw = bw + padX * 2, chh = bh + padTop + padBot;
     let devScale = 1;
