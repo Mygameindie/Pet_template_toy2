@@ -763,14 +763,16 @@
   // per frame per pet (the behind pass and the front pass share it).
   function petMotion(p, x, y, w, now) {
     let m = windMotion[p];
-    if (!m) { m = windMotion[p] = { x, y, t: now, vx: 0, fall: 0 }; return m; }
+    if (!m) { m = windMotion[p] = { x, y, t: now, vx: 0, fall: 0, rise: 0 }; return m; }
     const dt = (now - m.t) / 1000;
     if (dt > 0.004) {
       if (dt < 0.25 && w > 0) {
         const a = 1 - Math.exp(-dt * 12);
         m.vx += (clampN((x - m.x) / dt / w, -3, 3) - m.vx) * a;
-        m.fall += (clampN((y - m.y) / dt / w, 0, 3) - m.fall) * a;
-      } else { m.vx = 0; m.fall = 0; }
+        const vy = clampN((y - m.y) / dt / w, -3, 3);
+        m.fall += (Math.max(0, vy) - m.fall) * a;
+        m.rise += (Math.max(0, -vy) - m.rise) * a;
+      } else { m.vx = 0; m.fall = m.rise = 0; }
       m.x = x; m.y = y; m.t = now;
     }
     return m;
@@ -780,7 +782,7 @@
     let dt = sim.t ? (now - sim.t) / 1000 : 0;
     sim.t = now;
     if (dt <= 0) return;
-    dt = Math.min(dt, 0.05);
+    dt = Math.min(dt, 0.1);
     sim.side += (side - sim.side) * (1 - Math.exp(-dt * 4));   // the blower side, eased
     const steps = Math.max(1, Math.ceil(dt / (1 / 90))), h = dt / steps;
     const n = sim.n, w2 = omega * omega, c = 2 * WIND_PHYS.zeta * omega;
@@ -793,7 +795,7 @@
         const e = pr.from > 0 ? smooth01((f - pr.from) / (1 - pr.from)) : Math.pow(f, 1.3);
         const gust = 1 + P.gust * (0.6 * Math.sin(tt * gs - f * 4) + 0.4 * Math.sin(tt * gs * 1.7 + f * 2 + 1.3));
         const flEq = target * pr.flare * e * gust + mo.fall * 0.3 * e;
-        const upEq = target * pr.lift * f * f * gust + mo.fall * P.motionLift * f * f;
+        const upEq = target * pr.lift * f * f * gust + (mo.fall - 0.32 * mo.rise) * P.motionLift * f * f;
         // Air from an off-centre blower also pushes the cloth away from it a little.
         const swEq = target * (P.sway * f * Math.sin(tt * gs * 0.8 - f * 3.2) - 0.02 * sim.side * f) - mo.vx * P.motionSway * f;
         const k = w2 * (1 - P.hemSoft * f);
@@ -812,7 +814,7 @@
     let energy = 0;
     for (let i = 0; i < n; i++) {
       energy = Math.max(energy, Math.abs(fl[i]), Math.abs(up[i]), Math.abs(sw[i]) * 3,
-        Math.abs(fv[i]) * 0.1, Math.abs(uv[i]) * 0.1);
+        Math.abs(fv[i]) * 0.1, Math.abs(uv[i]) * 0.1, Math.abs(sv[i]) * 0.3);
     }
     sim.rest = !target && quiet && energy < 0.004;
     if (sim.rest) { fl.fill(0); fv.fill(0); up.fill(0); uv.fill(0); sw.fill(0); sv.fill(0); }
@@ -860,7 +862,7 @@
     const pr = o.cfg;
     const now = performance.now();
     const mo = petMotion(o.p, x, y, w, now);
-    const quiet = Math.abs(mo.vx) < 0.02 && mo.fall < 0.02;
+    const quiet = Math.abs(mo.vx) < 0.02 && mo.fall < 0.02 && mo.rise < 0.02;
     let sim = windSims.get(o.key);
     if (!sim) {
       if (!o.target && quiet) return false;
@@ -940,22 +942,26 @@
       const ri = clampN(Math.round(sy - y0), 0, bh - 1);
       const c0 = cen[ri], hw0 = hw[ri];
       const u = clampN((sx - c0) / hw0, -1.4, 1.4);
-      const fl = lerpArr(sim.fl, v), up = lerpArr(sim.up, v), sw = lerpArr(sim.sw, v);
+      // Pin the waist exactly, including the half-row above the first sample.
+      const pin = smooth01(v * n * 2);
+      const fl = pin * lerpArr(sim.fl, v), up = pin * lerpArr(sim.up, v), sw = pin * lerpArr(sim.sw, v);
       const ef = clampN(fl / flareMax, 0, 1.2);
       const hem = ef * Math.pow(v, 1.5);
+      // Carry a small traveling fold through turns, even in still air.
+      const flutter = Math.min(1.2, ef + 2 * Math.abs(sw)) * Math.pow(v, 1.5);
       // Waves running round the hem (three of them, so it never looks looped).
       const a1 = u * 2.6 - tt * 7.1 + ph, a2 = u * 5.3 + tt * 11.3 + ph * 1.7, a3 = u * 9.1 - tt * 17 + ph * 2.3;
       const wv = 0.55 * Math.sin(a1) + 0.30 * Math.sin(a2) + 0.15 * Math.sin(a3);
       const slope = 0.55 * 2.6 * Math.cos(a1) + 0.30 * 5.3 * Math.cos(a2) + 0.15 * 9.1 * Math.cos(a3);
       const breathe = 1 + fl + (pr.ripple || 0) * ef * Math.sin(v * 16 - now * 0.013);
       outX = c0 + (sx - c0) * Math.max(0.2, breathe) + sw * nw +
-        wave * len * 0.25 * hem * Math.cos(u * 3.1 - tt * 8.3 + ph);
+        wave * len * 0.25 * flutter * Math.cos(u * 3.1 - tt * 8.3 + ph);
       // invert: the skirt is blown inside out, like an umbrella turned upside
       // down. The hem swings up past the waist (rows shrink to a flat disc, then
       // flip over the body) instead of stopping at it.
-      const rise = invert ? v * (1 - invert * blown) : v - up;
-      outY = startY + len * rise - len * hem * (curve * u * u + wave * wv + tilt * u);
-      outSlope = hem * wave * slope;
+      const rise = invert ? v * (1 - invert * blown) - Math.min(0, up) : v - up;
+      outY = startY + len * rise - len * (hem * (curve * u * u + tilt * u) + flutter * wave * wv);
+      outSlope = flutter * wave * slope;
     }
 
     // Mesh corners, two rows at a time (top edge of the current row, bottom edge).
