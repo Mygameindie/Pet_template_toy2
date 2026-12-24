@@ -30,6 +30,32 @@ that does not overlap the skirt. Use `onePieceSleeves: false` on an item
 to keep the old cutting method; `cuffs: true` still intentionally locks arms.
 No crop or resize is needed.
 
+## Full wardrobe sprite and hand-cut sleeves
+
+For a custom dress with separate animated sleeves, save four transparent PNGs
+on the original 851 × 1134 canvas in `images/`:
+
+- `dress3full.png`: the artist's complete dress, used only for the wardrobe thumbnail.
+- `dress3.png`: the main bodice and skirt, including the chest outline.
+- `dress3_arm_L.png` and `dress3_arm_R.png`: sleeves with clean rounded inner
+  caps; the caps overlap beneath the bodice at the shoulder joints. Keep the
+  chest seam/outline on the bodice, not on the moving sleeves.
+
+Register the example in the appropriate character's wardrobe:
+
+```js
+{ id: "dress3", thumbnail: "dress3full", onePieceSleeves: false, blows: 812 }
+```
+
+Set the numerical `blows` waist to match the artwork; tune the wind region
+per dress when needed. The optional `thumbnail` is a filename stem without
+`.png`; other items still use their ordinary wearable image if it is omitted
+or fails to load. The full thumbnail is never drawn on the moving character.
+
+A flattened full sprite can be hand-separated using the visible seams, but
+pixels hidden underneath overlapping layers cannot be recovered exactly. Use
+layered source artwork or provide a clean sleeve reference for the best result.
+
 ## How it gets cut up (`clothing_guide.png`)
 
 Every pixel of a garment moves with the body part under it:
