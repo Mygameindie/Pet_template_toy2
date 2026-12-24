@@ -1,10 +1,10 @@
 {
   "canonical": false,
-  "version": "1.1.5",
-  "hash": "sha256:ba7e25f8accc8f2535c7b65fee5d5e204f06d1af2f1327a74e7c36bb1069b48c",
+  "version": "1.1.6",
+  "hash": "sha256:5cbdba93597703bd4e6cf8bf0f59f064916b3464add3f39eaae4c7839955d4b3",
   "source": {
     "repo": "Mygameindie/Pet_template_toy",
-    "ref": "engine-v1.1.5",
-    "commit": "fe64a277f62e144945ba99d5a3deeb5e3e20942d"
+    "ref": "engine-v1.1.6",
+    "commit": "73d02cc725123e949d059d003535c30c8dc6538f"
   }
 }

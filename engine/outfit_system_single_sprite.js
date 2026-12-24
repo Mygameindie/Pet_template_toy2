@@ -93,7 +93,7 @@
     return base.charAt(0).toUpperCase() + base.slice(1);
   }
 
-  // Accept either "top1" or { id, label, prefix, back }.
+  // Accept either "top1" or { id, label, prefix, back, thumbnail }.
   function normItem(entry) {
     if (entry === null || entry === undefined) return null;
     if (typeof entry === "string" || typeof entry === "number") {
@@ -106,6 +106,7 @@
       id: String(id),
       label: entry.label || humanize(id),
       prefix: String(entry.prefix || id),
+      thumbnail: entry.thumbnail ? String(entry.thumbnail) : null,
       // back: true -> "<prefix>_back.png" is drawn BEHIND the body; or give a name.
       back: entry.back ? (typeof entry.back === "string" ? entry.back : `${entry.prefix || id}_back`) : null,
       // Ragdoll flags (see outfit_config.js): hangs / stiff / blows.
@@ -195,6 +196,7 @@
           const it = normItem(entry);
           if (it) catalog[p][c.key].items[it.id] = {
             id: it.id, label: it.label, z: Number(c.z) || 100, img: img(`${it.prefix}.png`), back: it.back ? img(`${it.back}.png`) : null,
+            thumbnail: it.thumbnail ? img(`${it.thumbnail}.png`) : null,
             // Optional extra layers of the same garment (missing files are fine):
             // <name>_over.png drawn over the chest (bra straps), <name>_under.png
             // under it, <name>_arm_L/_arm_R.png the sleeves as their own pictures.
@@ -1088,19 +1090,30 @@
       `background:${active ? "#fff7e6" : "#fff"};`;
 
     const isNone = it.id === 0 || it.id === "0";
+    const thumbnail = it.thumbnail && !it.thumbnail._failed ? it.thumbnail : it.img;
     if (isNone) {
       const icon = document.createElement("div");
       icon.textContent = "🚫";
       icon.style.cssText = "flex:1;display:flex;align-items:center;font-size:24px;opacity:.7;";
       b.appendChild(icon);
-    } else if (it.img && !it.img._failed) {
+    } else if (thumbnail && !thumbnail._failed) {
       const im = document.createElement("img");
-      im.src = it.img.src;
-      cropToContent(it.img.src, im);
+      im.src = thumbnail.src;
+      cropToContent(thumbnail.src, im);
       im.alt = it.label || "";
       im.draggable = false;
       im.style.cssText = "flex:1;width:48px;height:48px;object-fit:contain;";
-      im.onerror = () => { im.replaceWith(emojiFallback()); };
+      // If a configured full-art thumbnail is missing, keep the wearable icon.
+      let triedWearable = thumbnail === it.img;
+      im.onerror = () => {
+        if (!triedWearable && it.img && !it.img._failed) {
+          triedWearable = true;
+          im.src = it.img.src;
+          cropToContent(it.img.src, im);
+        } else {
+          im.replaceWith(emojiFallback());
+        }
+      };
       b.appendChild(im);
     } else {
       b.appendChild(emojiFallback());
